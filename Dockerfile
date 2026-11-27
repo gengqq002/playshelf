@@ -1,8 +1,8 @@
 FROM ubuntu:24.04 AS runtime
 ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-COPY build/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --chmod=0644 build/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN sed -i 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g; s|http://security.ubuntu.com|https://security.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources \
-    && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 update \
+    && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 -o APT::Update::Error-Mode=any update \
     && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 install -y --no-install-recommends python3 ca-certificates libgcc-s1 libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 COPY build/ps5upload-engine /usr/local/bin/ps5upload-engine
@@ -18,7 +18,7 @@ RUN echo "657392621152ba79a4caf6942eaf3b26ec56b25b03d39456ae227fc680434742  $(co
 
 FROM runtime AS app
 WORKDIR /app
-RUN apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 update \
+RUN apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 -o APT::Update::Error-Mode=any update \
     && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 install -y --no-install-recommends python3-pil \
     && rm -rf /var/lib/apt/lists/*
 COPY build/zxing-cpp.whl /tmp/zxing-cpp.whl

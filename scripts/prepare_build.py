@@ -85,6 +85,9 @@ def atomic_write(path, source, expected=None):
                 target.write(block)
         if expected:
             check(temporary, expected)
+        # These are public build inputs, not credentials. mkstemp starts at 0600;
+        # APT's unprivileged downloader must be able to read the CA bundle.
+        temporary.chmod(0o644)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
