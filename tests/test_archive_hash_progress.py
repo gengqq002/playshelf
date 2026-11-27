@@ -76,7 +76,7 @@ class ArchiveHashProgressTests(unittest.TestCase):
         self.assertTrue(all(s["label"] == "复核第 1 / 2 卷" for s in rows))
         self.assertEqual(server.file_identity(Path(before["local_path"])), before["file_identity"])
 
-    def test_crc_success_still_hashes_every_volume_before_extracting(self):
+    def test_crc_success_rechecks_every_volume_before_extracting(self):
         self.large_volumes()
         self.obfuscated()
         job_id = self.new(mode="download")
@@ -85,10 +85,15 @@ class ArchiveHashProgressTests(unittest.TestCase):
         self.assertEqual(job["phase"], "ready_to_install", job["error"])
         self.assertEqual(len(self.extractor.verify_calls), 1)
         for index in range(2):
-            rows = [s for s in samples if s["label"] == f"CRC 后复核第 {index + 1} / 2 卷"]
-            self.assertTrue(any(0 < s["percent"] < 100 for s in rows))
+            rows = [s for s in samples if s["label"].startswith(f"CRC 后复核第 {index + 1} / 2 卷")]
             self.assertEqual(rows[-1]["state"], "completed")
-            self.assertEqual(rows[-1]["bytes"], self.baidu.files[index]["size"])
+            if self.app._hash_cache_supported:
+                self.assertTrue(rows[-1]["reused"])
+                self.assertIsNone(rows[-1]["bytes"])
+                self.assertFalse(any(s["state"] == "hashing" for s in rows))
+            else:
+                self.assertTrue(any(0 < s["percent"] < 100 for s in rows))
+                self.assertEqual(rows[-1]["bytes"], self.baidu.files[index]["size"])
         self.assertTrue(all(v["verified"] for v in job["archive_files"]))
         self.assertEqual(len(self.extractor.extract_calls), 1)
 
@@ -172,6 +177,15 @@ class ArchiveHashProgressTests(unittest.TestCase):
         self.large_volumes()
         self.obfuscated()
         job_id = self.new()
+        # A changed timestamp invalidates a live proof and forces the cancellable
+        # full read; unchanged volumes no longer need this redundant disk pass.
+        def touch():
+            volume = self.app.db.get_job(job_id)["archive_files"][0]
+            path = Path(volume["local_path"])
+            import os
+            before = path.stat()
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+        self.extractor.on_verify = touch
         with self.observe(self.cancel_on_hash("CRC 后复核")) as samples:
             job = self.execute_job(job_id)
         self.assertEqual(job["phase"], "cancelled")

@@ -41,7 +41,7 @@
     downloading: '下载到 NAS', verifying: '校验文件', ready_to_install: '等待安装',
     inspecting_archive: '检查压缩包', extracting: 'NAS 正在解压', awaiting_package: '等待选择安装包',
     waiting_console: '等待主机上线', installing: '正在安装', completed: '已完成',
-    failed: '任务失败', cancelled: '已取消', interrupted: '任务已中断',
+    failed: '任务失败', cancelling: '正在取消', cancelled: '已取消', interrupted: '任务已中断',
   };
   const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
   const SOURCE_ACTIVE = new Set(['queued', 'running', 'paused']);
@@ -55,6 +55,9 @@
     query: '', catalogPage: 1, catalogLoaded: false, jobsLoaded: false, jobsSignature: '',
     polling: false, timer: null, jobsTimer: null, jobsPolling: false, jobsRequest: null, jobsSyncedAt: null, jobsError: '', pendingActions: new Set(),
     cloudAccount: null, cloudLoading: false, cloudError: '', cloudStale: false, cloudRequest: null, cloudSeq: 0, cloudTimer: null,
+    fnosAccount: null, fnosError: '', fnosStale: false, settingsSeq: 0,
+    cloudConfig: null, cloudConfigError: '', cloudConfigSeq: 0, cloudConfigSaving: false, cloudConfigDirty: false, cloudChannelDirty: false,
+    cloudAuth: null, cloudAuthChannel: null, cloudAuthSeq: 0, cloudAuthBusy: false, cloudAuthTimer: null, cloudAuthError: '',
     share: null, browseSeq: 0, submittingJob: false, packageChoice: null, packageSubmitting: false, passwordRetryJob: null, passwordRetrySubmitting: false,
     consoleData: null, installed: [], installedAddress: '', installedQuery: '', consoleLoaded: false, consoleLoading: false,
     sources: [], sourcesLoaded: false, sourceLoading: false, editingSource: null, pendingSources: new Set(), sourceRuns: new Map(), sourcePollTick: 0,
@@ -216,6 +219,7 @@
     state.consoleData = null; state.installed = []; state.sources = []; state.storageData = null;
     state.installedAddress = '';
     resetCloudAccounts(true);
+    state.settingsSeq += 1; state.settings = null; setBusy($('save-settings-button'), false);
     resetConsoleCovers();
     state.catalog = []; state.games = []; state.catalogCounts = {}; state.variantGame = null;
     state.sourceRuns.clear(); state.storageSelected.clear(); state.appDetailSeq += 1; state.storageSeq += 1;
@@ -277,6 +281,7 @@
       if (page === 'sources' && !state.sourcesLoaded) loadSources();
       if (page === 'storage' && !state.storageLoaded) loadStorage();
       if (page === 'cloud') loadCloudAccounts();
+      if (page === 'settings') loadSettings().catch(() => {});
     }
   }
 
@@ -855,10 +860,11 @@
   }
   function currentJobWork(job) {
     if (TERMINAL.has(job.phase)) return null;
+    if (job.phase === 'cancelling') return '正在确认飞牛远端下载已停止；确认前保留并保护暂存文件。';
     if (job.phase === 'queued') {
       const queued = state.jobs.filter((item) => item.phase === 'queued').slice().reverse();
       const position = queued.findIndex((item) => item.id === job.id) + 1;
-      const active = state.jobs.find((item) => ['validating', 'transferring_cloud', 'downloading', 'verifying', 'inspecting_archive', 'extracting', 'waiting_console', 'installing'].includes(item.phase));
+      const active = state.jobs.find((item) => ['validating', 'transferring_cloud', 'downloading', 'verifying', 'inspecting_archive', 'extracting', 'waiting_console', 'installing', 'cancelling'].includes(item.phase));
       return `排队第 ${Math.max(1, position)} 项${active ? ` · 等待「${active.title || active.filename || '前一任务'}」完成当前处理` : ' · 等待 NAS 处理'}`;
     }
     if (job.verification?.state === 'hashing') return job.verification.label || '正在校验 NAS 文件';
@@ -992,7 +998,7 @@
       const download = progressData(job.download);
       const downloadDone = AFTER_DOWNLOAD.has(job.phase) || download.percent === 100;
       const transferDone = transfer.percent === 100 || (job.phase === 'completed' && job.mode !== 'download');
-      stages.append(makeProgressStage('1', '百度 → NAS', download, { current: job.phase === 'downloading' && !waitingRetry, done: downloadDone, idleText: waitingRetry ? '等待自动重试' : job.phase === 'transferring_cloud' ? '正在转存网盘资源' : job.phase === 'validating' ? '正在检查资源' : '等待下载', speed: waitingRetry ? null : job.download?.speed_bps }));
+      stages.append(makeProgressStage('1', job.download_backend === 'fnos' ? '飞牛百度 → NAS' : '百度 → NAS', download, { current: job.phase === 'downloading' && !waitingRetry, done: downloadDone, idleText: waitingRetry ? '等待自动重试' : job.phase === 'transferring_cloud' ? '正在转存网盘资源' : job.phase === 'validating' ? '正在检查资源' : '等待下载', speed: waitingRetry ? null : job.download?.speed_bps }));
       if (job.archive) {
         const extracting = job.phase === 'extracting';
         const inspecting = job.phase === 'inspecting_archive';
@@ -1043,7 +1049,7 @@
       if (result.verdict) { const verdict = el('p', 'job-verdict'); const verdictLabels = { reused: '已核验并复用主机上已有的安装', installed: '主机已确认安装成功', verified: '安装结果已核验', success: '安装成功', completed: '安装完成', failed: '安装结果未通过核验' }; verdict.append(icon('info'), el('span', '', verdictLabels[result.verdict] || result.verdict)); details.append(verdict); }
       if (typeof result.verification_note === 'string' && result.verification_note) { const note = el('p', 'job-verdict job-installation-verification'); note.append(icon('info'), el('span', '', result.verification_note)); details.append(note); }
       if (result.path) { const path = el('div', 'job-path'); path.append(icon('storage')); if (result.medium === 'M.2') path.append(el('span', 'storage-tag', 'M.2')); const pathText = el('span'); pathText.append(el('span', '', '实际安装路径 '), el('code', '', result.path)); path.append(pathText); details.append(path); }
-      if (job.can_cancel === false && !TERMINAL.has(job.phase) && job.phase !== 'ready_to_install') {
+      if (job.can_cancel === false && !TERMINAL.has(job.phase) && !['ready_to_install', 'cancelling'].includes(job.phase)) {
         const note = el('p', 'job-verdict'); note.append(icon('info'), el('span', '', '安装请求已提交，暂不能安全取消；请等待主机结果及核验。')); details.append(note);
       }
       if (retry) details.append(makeRetryNotice(job, retry));
@@ -1157,9 +1163,19 @@
 
   function resetCloudAccounts(clear = false) {
     state.cloudSeq += 1;
+    state.cloudConfigSeq += 1; state.cloudConfigSaving = false;
+    stopCloudAuthPolling();
     clearTimeout(state.cloudTimer); state.cloudTimer = null;
     state.cloudRequest = null; state.cloudLoading = false;
-    if (clear) { state.cloudAccount = null; state.cloudError = ''; state.cloudStale = false; }
+    if (clear) {
+      state.cloudAccount = null; state.cloudError = ''; state.cloudStale = false; state.fnosAccount = null; state.fnosError = ''; state.fnosStale = false;
+      state.cloudConfig = null; state.cloudConfigError = ''; state.cloudConfigDirty = false; state.cloudChannelDirty = false;
+      state.cloudAuth = null; state.cloudAuthChannel = null; state.cloudAuthError = '';
+      for (const id of ['fnos-address-input', 'fnos-root-input', 'fnos-mapping-input', 'cloud-auth-code']) $(id).value = '';
+      $('cloud-auth-accepted').checked = false;
+      for (const id of ['cloud-channel-feedback', 'fnos-config-feedback']) $(id).textContent = '';
+    }
+    if ($('cloud-auth-dialog').open) $('cloud-auth-dialog').close();
     renderCloudAccounts();
   }
   function scheduleCloudCheck() {
@@ -1173,7 +1189,7 @@
     const sequence = ++state.cloudSeq, session = state.sessionSeq, token = state.token;
     const current = () => state.authenticated && state.page === 'cloud' && state.sessionSeq === session && state.token === token && state.cloudSeq === sequence;
     state.cloudLoading = true; renderCloudAccounts();
-    const request = (async () => {
+    const baiduRequest = (async () => {
       try {
         const data = await api(force ? '/api/cloud/baidu/check' : '/api/cloud/accounts', { ...(force ? { method: 'POST', body: {} } : {}), timeout: 35000, lockOnUnauthorized: false });
         if (!current()) return;
@@ -1193,10 +1209,43 @@
         if (error.httpStatus === 401) { lockApp('访问密钥已失效，请重新输入。'); return; }
         state.cloudError = error.httpStatus === 403 ? '无权读取网盘账号，请检查商店访问权限后重试。' : '检测失败，暂时无法确认网盘状态，请稍后重试。';
         state.cloudStale = true;
-      } finally {
-        if (current()) { state.cloudLoading = false; renderCloudAccounts(); scheduleCloudCheck(); }
       }
     })();
+    const fnosRequest = (async () => {
+      try {
+        const account = await api(force ? '/api/cloud/fnos/check' : '/api/cloud/fnos', { ...(force ? { method: 'POST', body: {} } : {}), timeout: 35000, lockOnUnauthorized: false });
+        if (!current()) return;
+        if (account?.id !== 'fnos' || typeof account.configured !== 'boolean' || !['valid', 'not_authorized', 'unknown', 'not_checked'].includes(account.auth_state)) throw new Error('Invalid fnOS response');
+        if (account.auth_state === 'unknown' && account.error && state.fnosAccount?.username && !account.username) {
+          state.fnosStale = true;
+          state.fnosError = '本次检测未能确认飞牛连接状态，请稍后重试。';
+        } else {
+          state.fnosAccount = account; state.fnosStale = false;
+          state.fnosError = account.error ? '飞牛检测未完成，请检查 NAS 上的应用授权与连接配置。' : '';
+        }
+      } catch (error) {
+        if (!current()) return;
+        if (error.httpStatus === 401) { lockApp('访问密钥已失效，请重新输入。'); return; }
+        state.fnosStale = true;
+        state.fnosError = error.httpStatus === 403 ? '无权读取飞牛连接，请检查商店访问权限。' : '暂时无法确认飞牛连接状态，请稍后检测。';
+      }
+    })();
+    const configGeneration = state.cloudConfigSeq;
+    const configRequest = (async () => {
+      if (state.cloudConfigSaving) return;
+      try {
+        const config = await api('/api/cloud/config', { lockOnUnauthorized: false });
+        if (!current() || state.cloudConfigSeq !== configGeneration || state.cloudConfigSaving) return;
+        acceptCloudConfig(config);
+      } catch (error) {
+        if (!current() || state.cloudConfigSeq !== configGeneration) return;
+        if (error.httpStatus === 401) { lockApp('访问密钥已失效，请重新输入。'); return; }
+        state.cloudConfigError = '无法读取网盘配置，请重新检测后再修改。';
+      }
+    })();
+    const request = Promise.allSettled([baiduRequest, fnosRequest, configRequest]).finally(() => {
+      if (current()) { state.cloudLoading = false; renderCloudAccounts(); scheduleCloudCheck(); }
+    });
     state.cloudRequest = request;
     try { await request; } finally { if (state.cloudRequest === request) state.cloudRequest = null; }
   }
@@ -1206,7 +1255,7 @@
     const auth = state.cloudStale ? 'unknown' : account?.auth_state || 'not_checked';
     setPill('cloud-auth-state', state.cloudLoading ? '正在检测…' : labels[auth], state.cloudLoading ? '' : auth === 'valid' ? 'good' : auth === 'expired' ? 'bad' : ['unknown', 'not_authorized'].includes(auth) ? 'warn' : '');
     $('cloud-username').textContent = typeof account?.username === 'string' && account.username ? account.username : auth === 'not_authorized' ? '还没有已授权账号' : '暂未取得账号信息';
-    const descriptions = { valid: '当前下载任务使用此账号。', expired: '授权已过期，请在 NAS 上重新授权后再检测。', not_authorized: '请先在 NAS 上完成百度授权，再检测账号状态。', unknown: '当前授权状态尚未确认，请重新检测。', not_checked: '检测后显示当前下载使用的账号。' };
+    const descriptions = { valid: '这是 NAS 使用的百度账号，可通过已连接的下载方式获取自己的文件。', expired: '授权已过期，请点击下方按钮重新授权。', not_authorized: '点击下方按钮，在百度官方页面授权自己的账号。', unknown: '当前授权状态尚未确认，请重新检测。', not_checked: '连接自己的百度账号后，可将文件下载到 NAS。' };
     $('cloud-account-description').textContent = state.cloudStale && account ? '以下保留上次取得的账号信息，本次状态尚未确认。' : descriptions[auth];
     $('cloud-expires-at').textContent = dateText(account?.expires_at);
     $('cloud-token-remaining').textContent = typeof account?.token_expires_in === 'string' && account.token_expires_in ? `${account.token_expires_in}（检测时）` : '未提供';
@@ -1226,11 +1275,242 @@
     $('cloud-check-note').textContent = state.cloudLoading ? '正在检查凭据和网盘服务连接，不影响下载队列。' : '本页停留时每分钟检查一次，也可立即检测。';
     showError('cloud-page-error', state.cloudError);
     setBusy($('cloud-check-button'), state.cloudLoading, '正在检测…');
+    renderFnosAccount();
+    renderCloudConfiguration();
+  }
+
+  function renderFnosAccount() {
+    const account = state.fnosAccount;
+    const configured = account?.configured === true;
+    const auth = state.fnosStale ? 'unknown' : account?.auth_state || 'not_checked';
+    const labels = { valid: '授权有效', not_authorized: '尚未授权', unknown: '连接状态待确认', not_checked: '尚未检测' };
+    const label = state.cloudLoading ? '正在检测…' : !state.fnosStale && account?.configured === false ? '未配置' : labels[auth];
+    setPill('fnos-auth-state', label, state.cloudLoading ? '' : configured && !state.fnosStale && auth === 'valid' ? 'good' : ['unknown', 'not_authorized'].includes(auth) ? 'warn' : '');
+    $('fnos-username').textContent = typeof account?.username === 'string' && account.username ? account.username : auth === 'not_authorized' ? '请在飞牛应用中授权百度账号' : '暂未取得账号信息';
+    $('fnos-account-description').textContent = state.fnosStale && account ? '以下保留上次检测的信息，本次连接和会员权益尚未确认。' : configured ? '通过飞牛官方百度应用下载到 NAS；使用前需绑定账号并验证共享目录。' : '填写飞牛地址后授权，再绑定自己的百度账号并验证下载目录。';
+    const member = account?.nas_member;
+    $('fnos-membership').textContent = typeof account?.membership_label === 'string' && account.membership_label ? account.membership_label : member === true ? 'NAS 会员权益已识别' : member === false ? '未检测到 NAS 会员权益' : 'NAS 会员权益待确认';
+    $('fnos-mapping-state').textContent = state.fnosStale ? '本次映射状态待确认' : account?.verified_mapping === true ? '已核验' : '尚未核验，暂不可选用';
+    $('fnos-download-backend').textContent = account?.download_backend === 'fnos' ? '飞牛官方百度应用' : account?.download_backend === 'bdpan' ? '百度 CLI' : '尚未取得设置';
+    $('fnos-host').textContent = typeof account?.host === 'string' && account.host ? account.host : '未配置';
+    $('fnos-remote-root').textContent = typeof account?.remote_root === 'string' && account.remote_root ? account.remote_root : '未配置';
+    $('fnos-checked-at').textContent = dateText(account?.checked_at);
+    showError('fnos-page-error', state.fnosError);
+  }
+
+  function renderDownloadBackend(settings) {
+    const available = settings?.fnos_available === true;
+    $('download-backend-fnos').disabled = !available;
+    if (!state.cloudChannelDirty) $('download-backend').value = settings?.download_backend === 'fnos' ? 'fnos' : 'bdpan';
+    $('download-backend-hint').textContent = available ? '飞牛账号与共享目录已核验。只影响新建任务，已有任务保持原下载方式。' : '飞牛账号与共享目录尚未全部核验，暂不可选用；可以先使用百度 CLI。';
+  }
+
+  function acceptCloudConfig(config, fill = false) {
+    if (!config || !Array.isArray(config.providers) || !config.fnos || typeof config.fnos !== 'object' || typeof config.busy !== 'boolean'
+        || !config.providers.some((provider) => provider?.id === 'baidu' && Array.isArray(provider.channels))) throw new Error('网盘配置响应无效');
+    state.cloudConfig = config; state.cloudConfigError = '';
+    if (fill || !state.cloudConfigDirty) {
+      $('fnos-address-input').value = typeof config.fnos.address === 'string' ? config.fnos.address : '';
+      $('fnos-root-input').value = typeof config.fnos.remote_root === 'string' ? config.fnos.remote_root : '';
+    }
+    $('fnos-mapping-input').value = typeof config.fnos.mapping_id === 'string' ? config.fnos.mapping_id : '';
+    if (config.active_auth && !state.cloudAuth && !state.cloudAuthBusy && ['bdpan', 'fnos'].includes(config.active_auth.channel)) {
+      acceptCloudAuth(config.active_auth, config.active_auth.channel); state.cloudAuthChannel = config.active_auth.channel;
+    }
+    if (state.settings) state.settings.download_backend = config.providers.find((provider) => provider.id === 'baidu').default_channel;
+  }
+  function cloudConfigAvailable() {
+    return state.authenticated && state.page === 'cloud' && state.cloudConfig && !state.cloudConfigError && !state.cloudConfig.busy && !state.cloudConfigSaving;
+  }
+  function cloudChannelSupported(channel) {
+    return ['bdpan', 'fnos'].includes(channel) && state.cloudConfig?.providers?.find((item) => item.id === 'baidu')?.channels?.some((item) => item.id === channel && item.supported === true);
+  }
+  function cloudAuthActive() {
+    return state.cloudAuth && !['succeeded', 'failed', 'cancelled', 'expired'].includes(state.cloudAuth.state);
+  }
+  function renderCloudConfiguration() {
+    const config = state.cloudConfig, available = Boolean(cloudConfigAvailable());
+    const locked = Array.isArray(config?.locked_channels) ? config.locked_channels : [];
+    const fnosEditable = available && !locked.includes('fnos');
+    const fnosReady = state.fnosAccount?.auth_state === 'valid' && state.fnosAccount?.verified_mapping === true && !state.fnosStale;
+    const baidu = config?.providers?.find((provider) => provider.id === 'baidu');
+    renderDownloadBackend({ download_backend: baidu?.default_channel, fnos_available: fnosReady && cloudChannelSupported('fnos') });
+    $('download-backend').disabled = !available;
+    $('cloud-channel-save').disabled = !available;
+    $('fnos-config-save').disabled = !fnosEditable;
+    $('fnos-address-input').disabled = !fnosEditable; $('fnos-root-input').disabled = !fnosEditable;
+    $('fnos-bound-account').textContent = config?.fnos?.expected_uk ? String(config.fnos.expected_uk) : '尚未绑定';
+    $('fnos-local-root').textContent = typeof config?.fnos?.local_root === 'string' ? config.fnos.local_root : '商店下载根目录下的 .fnos-staging';
+    const savedAddress = Boolean(config?.fnos?.address);
+    const busyAuth = state.cloudAuthBusy || cloudAuthActive();
+    const resumable = (channel) => state.authenticated && state.page === 'cloud' && cloudAuthActive() && state.cloudAuthChannel === channel;
+    $('cloud-baidu-authorize').disabled = !resumable('bdpan') && (!available || locked.includes('bdpan') || Boolean(busyAuth));
+    $('cloud-fnos-authorize').disabled = !resumable('fnos') && (!fnosEditable || !savedAddress || state.cloudConfigDirty || Boolean(busyAuth));
+    $('cloud-baidu-authorize').textContent = cloudAuthActive() && state.cloudAuthChannel === 'bdpan' ? '继续百度授权' : '授权百度账号';
+    $('cloud-fnos-authorize').textContent = cloudAuthActive() && state.cloudAuthChannel === 'fnos' ? '继续飞牛授权' : '授权飞牛';
+    for (const id of ['fnos-bind-button', 'fnos-mapping-button']) $(id).disabled = !fnosEditable || !savedAddress || state.cloudConfigDirty || Boolean(busyAuth);
+    $('cloud-busy-note').hidden = !config?.busy && !locked.length;
+    $('cloud-busy-note').textContent = config?.busy ? cloudAuthActive() ? '账号授权正在进行，请点击“继续授权”完成或取消，再修改配置。' : '正在结束授权操作，请稍后重新检测。' : '正在使用的账号暂不能修改或重新授权；选择默认下载方式只影响后续新任务。';
+    showError('cloud-config-error', state.cloudConfigError);
+    const defaults = {
+      baidu: [{ id: 'bdpan', name: '百度 CLI', note: '在 NAS 中运行' }, { id: 'fnos', name: '飞牛官方百度应用', note: '需授权、绑定账号及共享目录核验' }, { id: 'windows', name: 'Windows 客户端', note: '待接入，尚无可用任务通道' }],
+      quark: [{ id: 'quarkcli', name: '夸克官方 CLI', note: '待接入与验证' }, { id: 'fnos', name: '飞牛', note: '未接入夸克下载模块' }, { id: 'windows', name: 'Windows 客户端', note: '待接入' }],
+      '115': [{ id: '115api', name: '115 官方 API', note: '待接入，需应用审核' }, { id: 'fnos', name: '飞牛', note: '未接入 115 下载模块' }, { id: 'windows', name: 'Windows 客户端', note: '待接入' }],
+    };
+    for (const provider of ['baidu', 'quark', '115']) {
+      const box = $(`cloud-${provider}-channels`); box.replaceChildren();
+      const channels = config?.providers?.find((item) => item.id === provider)?.channels;
+      for (const channel of Array.isArray(channels) && channels.length ? channels : defaults[provider]) {
+        const row = el('div', 'cloud-channel-row'), implemented = provider === 'baidu' && cloudChannelSupported(channel.id);
+        row.append(el('span', '', typeof channel.name === 'string' ? channel.name : String(channel.id || '下载方式')), el('span', `tag${implemented ? ' supported' : ''}`, implemented ? '已接入' : '待接入'));
+        if (typeof channel.note === 'string' && channel.note) row.append(el('p', '', channel.note));
+        box.append(row);
+      }
+    }
+  }
+  async function changeCloudConfig(body, path = '/api/cloud/config', feedbackId = 'fnos-config-feedback') {
+    if (!cloudConfigAvailable()) return;
+    if (!body.provider && state.cloudConfig.locked_channels?.includes('fnos')) return;
+    const sequence = ++state.cloudConfigSeq, session = state.sessionSeq, token = state.token;
+    const current = () => state.authenticated && state.page === 'cloud' && state.sessionSeq === session && state.token === token && state.cloudConfigSeq === sequence;
+    const feedback = $(feedbackId); feedback.classList.remove('error'); feedback.textContent = '正在保存…';
+    state.cloudConfigSaving = true; renderCloudConfiguration();
+    try {
+      const config = await api(path, { method: 'POST', body, timeout: 35000, lockOnUnauthorized: false });
+      if (!current()) return;
+      acceptCloudConfig(config, Boolean(body.fnos));
+      if (body.fnos) state.cloudConfigDirty = false;
+      if (body.provider) state.cloudChannelDirty = false;
+      feedback.textContent = path.endsWith('/bind') ? '已绑定检测到的百度账号' : path.endsWith('/mapping') ? '共享目录已核验' : '配置已保存';
+      if (!body.provider) state.fnosStale = true;
+    } catch (error) {
+      if (!current()) return;
+      if (error.httpStatus === 401) { lockApp('访问密钥已失效，请重新输入。'); return; }
+      feedback.classList.add('error'); feedback.textContent = errorText(error);
+    } finally {
+      if (current()) { state.cloudConfigSaving = false; renderCloudAccounts(); loadCloudAccounts(true); }
+    }
+  }
+  function saveCloudChannel(event) {
+    event.preventDefault();
+    const channel = $('download-backend').value;
+    if (!cloudChannelSupported(channel) || (channel === 'fnos' && (state.fnosStale || state.fnosAccount?.auth_state !== 'valid' || state.fnosAccount?.verified_mapping !== true))) {
+      $('cloud-channel-feedback').classList.add('error'); $('cloud-channel-feedback').textContent = '此下载方式尚未接入或未完成授权及目录核验。'; return;
+    }
+    return changeCloudConfig({ provider: 'baidu', default_channel: channel }, '/api/cloud/config', 'cloud-channel-feedback');
+  }
+  function saveFnosConfig(event) {
+    event.preventDefault();
+    return changeCloudConfig({ fnos: { address: $('fnos-address-input').value.trim(), remote_root: $('fnos-root-input').value.trim(), mapping_id: state.cloudConfig?.fnos?.mapping_id || '', expected_uk: state.cloudConfig?.fnos?.expected_uk || '' } });
+  }
+
+  function stopCloudAuthPolling(invalidate = true) {
+    clearTimeout(state.cloudAuthTimer); state.cloudAuthTimer = null;
+    if (invalidate) { state.cloudAuthSeq += 1; state.cloudAuthBusy = false; }
+    $('cloud-auth-code').value = '';
+  }
+  function scheduleCloudAuthPoll() {
+    clearTimeout(state.cloudAuthTimer); state.cloudAuthTimer = null;
+    if (state.authenticated && state.page === 'cloud' && $('cloud-auth-dialog').open && cloudAuthActive()) state.cloudAuthTimer = setTimeout(() => pollCloudAuth(), 5000);
+  }
+  function openCloudAuth(channel) {
+    if (!state.authenticated || state.page !== 'cloud') return;
+    const resuming = cloudAuthActive() && state.cloudAuthChannel === channel;
+    if (!resuming && (!cloudConfigAvailable() || !cloudChannelSupported(channel) || state.cloudConfig.locked_channels?.includes(channel)
+        || (channel === 'fnos' && (!state.cloudConfig.fnos.address || state.cloudConfigDirty)))) return;
+    if ((state.cloudAuthBusy || cloudAuthActive()) && state.cloudAuthChannel !== channel) return;
+    if (!cloudAuthActive() && !state.cloudAuthBusy) {
+      state.cloudAuth = null; state.cloudAuthChannel = channel; state.cloudAuthError = '';
+      $('cloud-auth-accepted').checked = false; $('cloud-auth-code').value = '';
+    }
+    renderCloudAuth();
+    if (!$('cloud-auth-dialog').open) $('cloud-auth-dialog').showModal();
+    scheduleCloudAuthPoll();
+  }
+  function safeAuthorizationURL(value) {
+    if (typeof value !== 'string' || !value) return null;
+    try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : null; } catch (_) { return null; }
+  }
+  function acceptCloudAuth(result, channel) {
+    if (!result || typeof result.id !== 'string' || !/^[a-zA-Z0-9_-]{16,128}$/.test(result.id) || result.channel !== channel
+        || !['starting', 'awaiting_browser', 'awaiting_code', 'running', 'checking', 'succeeded', 'failed', 'cancelled', 'expired'].includes(result.state)) throw new Error('授权响应无效，请重新检测。');
+    state.cloudAuth = result;
+    if (result.url && !safeAuthorizationURL(result.url)) state.cloudAuthError = '授权页面地址无效，未打开链接。请取消后重试。';
+  }
+  function renderCloudAuth() {
+    const auth = state.cloudAuth, channel = state.cloudAuthChannel, active = Boolean(cloudAuthActive());
+    const labels = { starting: '正在准备授权', awaiting_browser: '等待你完成浏览器授权', awaiting_code: '等待一次性授权码', running: '正在核验授权', checking: '正在核验授权', succeeded: '授权已完成', failed: '授权未完成', cancelled: '本次授权已取消', expired: '授权链接已过期' };
+    $('cloud-auth-title').textContent = channel === 'fnos' ? '授权飞牛连接' : '授权百度账号';
+    $('cloud-auth-description').textContent = channel === 'fnos' ? '授权商店访问你配置的飞牛。百度账号仍需在飞牛官方百度应用中登录，之后回到本页检测并绑定。' : '使用你自己的百度账号，在百度官方页面完成授权；凭据由 NAS 上的官方 CLI 保管。';
+    $('cloud-auth-status').textContent = state.cloudAuthBusy ? '正在处理，请稍候…' : auth ? labels[auth.state] : '请先阅读并勾选授权须知。';
+    $('cloud-auth-message').textContent = typeof auth?.message === 'string' ? auth.message : '';
+    $('cloud-auth-expiry').textContent = auth?.expires_at ? `本次授权有效期：${dateText(auth.expires_at)}` : '';
+    const url = auth && ['awaiting_browser', 'awaiting_code', 'starting'].includes(auth.state) ? safeAuthorizationURL(auth.url) : null;
+    $('cloud-auth-link').hidden = !url;
+    if (url) $('cloud-auth-link').setAttribute('href', url); else $('cloud-auth-link').removeAttribute('href');
+    $('cloud-auth-consent').hidden = Boolean(auth);
+    $('cloud-auth-accepted').disabled = state.cloudAuthBusy || active;
+    $('cloud-auth-start').hidden = Boolean(auth);
+    $('cloud-auth-start').disabled = state.cloudAuthBusy || !$('cloud-auth-accepted').checked || !cloudConfigAvailable() || state.cloudConfig?.locked_channels?.includes(channel);
+    $('cloud-auth-code-form').hidden = channel !== 'fnos' || auth?.state !== 'awaiting_code';
+    $('cloud-auth-code-submit').disabled = state.cloudAuthBusy || !$('cloud-auth-code').value.trim();
+    $('cloud-auth-check').hidden = auth?.state !== 'awaiting_browser';
+    $('cloud-auth-check').disabled = state.cloudAuthBusy;
+    $('cloud-auth-cancel').hidden = !active;
+    $('cloud-auth-cancel').disabled = state.cloudAuthBusy;
+    showError('cloud-auth-error', state.cloudAuthError);
+    renderCloudConfiguration();
+  }
+  async function cloudAuthRequest(path, options = {}) {
+    if (!state.authenticated || state.page !== 'cloud' || state.cloudAuthBusy) return;
+    clearTimeout(state.cloudAuthTimer); state.cloudAuthTimer = null;
+    const sequence = ++state.cloudAuthSeq, session = state.sessionSeq, token = state.token, channel = state.cloudAuthChannel;
+    const current = () => state.authenticated && state.page === 'cloud' && state.sessionSeq === session && state.token === token && state.cloudAuthSeq === sequence && state.cloudAuthChannel === channel;
+    state.cloudAuthBusy = true; state.cloudAuthError = ''; renderCloudAuth();
+    try {
+      const result = await api(path, { ...options, timeout: 35000, lockOnUnauthorized: false });
+      if (!current()) return;
+      acceptCloudAuth(result, channel);
+      if (['succeeded', 'failed', 'cancelled', 'expired'].includes(result.state)) loadCloudAccounts(true);
+    } catch (error) {
+      if (!current()) return;
+      if (error.httpStatus === 401) { lockApp('访问密钥已失效，请重新输入。'); return; }
+      if (error.httpStatus === 404 && state.cloudAuth) {
+        state.cloudAuth = { ...state.cloudAuth, state: 'failed', url: null, message: '授权会话不存在或服务已重启，请关闭窗口后重新发起授权。' };
+        loadCloudAccounts(true);
+      } else state.cloudAuthError = error.httpStatus === 409 ? '当前配置或授权状态已变化，请关闭窗口并重新检测。' : '授权检测暂未完成，请稍后重试；不要重复提交授权码。';
+    } finally {
+      if (current()) { state.cloudAuthBusy = false; renderCloudAuth(); scheduleCloudAuthPoll(); }
+    }
+  }
+  function startCloudAuth() {
+    if (!$('cloud-auth-accepted').checked || !cloudConfigAvailable() || state.cloudAuth || !cloudChannelSupported(state.cloudAuthChannel) || state.cloudConfig.locked_channels?.includes(state.cloudAuthChannel)) return;
+    return cloudAuthRequest('/api/cloud/auth/start', { method: 'POST', body: { channel: state.cloudAuthChannel, accepted: true } });
+  }
+  function pollCloudAuth() {
+    if (!cloudAuthActive()) return;
+    return cloudAuthRequest(`/api/cloud/auth/${encodeURIComponent(state.cloudAuth.id)}`);
+  }
+  function submitCloudAuthCode(event) {
+    event.preventDefault();
+    if (state.cloudAuthBusy || state.cloudAuthChannel !== 'fnos' || state.cloudAuth?.state !== 'awaiting_code') return;
+    const code = $('cloud-auth-code').value.trim(); if (!code) return;
+    $('cloud-auth-code').value = '';
+    return cloudAuthRequest(`/api/cloud/auth/${encodeURIComponent(state.cloudAuth.id)}/code`, { method: 'POST', body: { code } });
+  }
+  function cancelCloudAuth() {
+    if (!cloudAuthActive()) return;
+    return cloudAuthRequest(`/api/cloud/auth/${encodeURIComponent(state.cloudAuth.id)}/cancel`, { method: 'POST', body: {} });
   }
 
   async function loadSettings() {
-    const settings = await api('/api/settings');
-    if (!state.authenticated) return;
+    if ($('save-settings-button').disabled) return;
+    const sequence = ++state.settingsSeq, session = state.sessionSeq, token = state.token;
+    const current = () => state.authenticated && sequence === state.settingsSeq && session === state.sessionSeq && token === state.token;
+    let settings;
+    try { settings = await api('/api/settings', { lockOnUnauthorized: false }); }
+    catch (error) { if (!current()) return; if (error.httpStatus === 401) lockApp('访问密钥已失效，请重新输入。'); throw error; }
+    if (!current()) return;
     state.settings = settings;
     $('ps5-address').value = settings.ps5_addr || '';
     $('download-root').value = settings.download_root || '';
@@ -1238,6 +1518,7 @@
     $('download-subdir').value = settings.download_subdir || '';
     $('auto-cleanup').checked = settings.auto_cleanup !== false;
     $('console-cleanup-roots').value = (settings.console_cleanup_roots || ['/data/ps5-store']).join('\n');
+    if (state.page === 'cloud') renderCloudConfiguration();
     updateRetentionPresets();
   }
   function updateRetentionPresets() {
@@ -1250,9 +1531,12 @@
     const retention = Number($('retain-hours').value);
     const feedback = $('settings-feedback'); feedback.classList.remove('error'); feedback.textContent = '';
     if (!Number.isInteger(retention) || retention < -1) { feedback.classList.add('error'); feedback.textContent = '保留时间需为 −1 或非负整数。'; return; }
+    const sequence = ++state.settingsSeq, session = state.sessionSeq, token = state.token;
+    const current = () => state.authenticated && sequence === state.settingsSeq && session === state.sessionSeq && token === state.token;
     setBusy(save, true, '正在保存…');
     try {
-      const updated = await api('/api/settings', { method: 'POST', body: { ps5_addr: $('ps5-address').value.trim(), retain_hours: retention, download_subdir: $('download-subdir').value.trim(), auto_cleanup: $('auto-cleanup').checked, console_cleanup_roots: $('console-cleanup-roots').value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) } });
+      const updated = await api('/api/settings', { method: 'POST', lockOnUnauthorized: false, body: { ps5_addr: $('ps5-address').value.trim(), retain_hours: retention, download_subdir: $('download-subdir').value.trim(), auto_cleanup: $('auto-cleanup').checked, console_cleanup_roots: $('console-cleanup-roots').value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) } });
+      if (!current()) return;
       state.settings = updated;
       $('ps5-address').value = updated.ps5_addr || '';
       $('retain-hours').value = updated.retain_hours ?? retention;
@@ -1260,14 +1544,15 @@
       $('download-subdir').value = updated.download_subdir || '';
       $('auto-cleanup').checked = updated.auto_cleanup !== false;
       $('console-cleanup-roots').value = (updated.console_cleanup_roots || []).join('\n');
+      if (state.page === 'cloud') renderCloudConfiguration();
       state.consoleLoaded = false; state.storageLoaded = false; state.storageSelected.clear();
       resetConsoleCovers();
       state.confirmation = null;
       if ($('confirm-dialog').open) $('confirm-dialog').close();
       updateRetentionPresets(); feedback.textContent = '设置已保存'; toast('商店设置已保存');
       loadStatus().catch(() => {});
-    } catch (error) { feedback.classList.add('error'); feedback.textContent = errorText(error); }
-    finally { setBusy(save, false); }
+    } catch (error) { if (!current()) return; if (error.httpStatus === 401) { lockApp('访问密钥已失效，请重新输入。'); return; } feedback.classList.add('error'); feedback.textContent = errorText(error); }
+    finally { if (current()) setBusy(save, false); }
   }
 
   function summaryStat(label, value, className = 'storage-summary-stat') {
@@ -2008,6 +2293,21 @@
     $('selection-clear-button').addEventListener('click', () => { if (state.submittingJob) return; shareSelections().clear(); updateSelection(); showError('job-submit-error', ''); });
     $('settings-form').addEventListener('submit', saveSettings);
     $('cloud-check-button').addEventListener('click', () => loadCloudAccounts(true));
+    $('cloud-channel-form').addEventListener('submit', saveCloudChannel);
+    $('download-backend').addEventListener('change', () => { state.cloudChannelDirty = true; });
+    $('fnos-config-form').addEventListener('submit', saveFnosConfig);
+    for (const id of ['fnos-address-input', 'fnos-root-input']) $(id).addEventListener('input', () => { state.cloudConfigDirty = true; renderCloudConfiguration(); });
+    $('cloud-baidu-authorize').addEventListener('click', () => openCloudAuth('bdpan'));
+    $('cloud-fnos-authorize').addEventListener('click', () => openCloudAuth('fnos'));
+    $('fnos-bind-button').addEventListener('click', () => changeCloudConfig({}, '/api/cloud/fnos/bind'));
+    $('fnos-mapping-button').addEventListener('click', () => changeCloudConfig({}, '/api/cloud/fnos/mapping'));
+    $('cloud-auth-accepted').addEventListener('change', renderCloudAuth);
+    $('cloud-auth-start').addEventListener('click', startCloudAuth);
+    $('cloud-auth-check').addEventListener('click', pollCloudAuth);
+    $('cloud-auth-cancel').addEventListener('click', cancelCloudAuth);
+    $('cloud-auth-code').addEventListener('input', renderCloudAuth);
+    $('cloud-auth-code-form').addEventListener('submit', submitCloudAuthCode);
+    $('cloud-auth-dialog').addEventListener('close', () => { stopCloudAuthPolling(false); });
     $('console-refresh-button').addEventListener('click', loadConsole);
     $('installed-search').addEventListener('input', (event) => { state.installedQuery = event.target.value; renderInstalled(); });
     $('app-details-dialog').addEventListener('close', () => { state.appDetailSeq += 1; state.appDetail = null; });

@@ -305,7 +305,7 @@ class ArchiveJobs:
             return
         cloud = self._cloud(job_id, index)
         self.app._checkpoint(job_id)
-        if temporary.exists():
+        if temporary.exists() and job.get("download_backend", "bdpan") != "fnos":
             if not volume.get("temporary_owned"):
                 raise self.s.StoreError("分卷存在未知临时文件，不会覆盖", 409)
             self.s.file_identity(temporary)
@@ -317,7 +317,7 @@ class ArchiveJobs:
         self._progress(job_id, volume["name"])
         last = [0.0]
         def progress(line):
-            value = self.s.download_progress(line, volume["size"])
+            value = line if isinstance(line, dict) else self.s.download_progress(line, volume["size"])
             if value and (time.monotonic() - last[0] > .3 or value["percent"] == 100):
                 last[0] = time.monotonic()
                 self._progress(job_id, volume["name"], value["bytes"], value["speed_bps"])
@@ -328,7 +328,7 @@ class ArchiveJobs:
             if download_started[0]:
                 cloud = self._cloud(job_id, index)
                 self._paths(job, volume)
-                if temporary.exists():
+                if temporary.exists() and job.get("download_backend", "bdpan") != "fnos":
                     current = self.app.db.get_job(job_id)["archive_files"][index]
                     if not current.get("temporary_owned"):
                         raise self.s.StoreError("重试分卷发现未知临时文件，不会覆盖", 409)
@@ -339,7 +339,7 @@ class ArchiveJobs:
                 self._progress(job_id, volume["name"])
                 last[0] = 0.0
             download_started[0] = True
-            self.app.baidu.download(cloud["path"], temporary, self.app.cancel_events[job_id], progress)
+            self.app._download_transport(job_id, "archive_" + str(index), cloud, temporary, progress)
         self.app._baidu_call(job_id, retry_key, f"下载第 {index + 1} 卷", download_once, kind="download")
         self.app._phase(job_id, "verifying")
         self._paths(job, volume)
@@ -354,7 +354,7 @@ class ArchiveJobs:
             raise self.s.StoreError("下载分卷的大小或 MD5 校验失败，不会解压", 409)
         if final.exists() or final.is_symlink():
             raise self.s.StoreError("分卷目标出现未知文件，不会覆盖", 409)
-        self.s.publish_without_replace(temporary, final)
+        self.app._publish_hashed_file(job_id, temporary, final)
         self._save_volume(job_id, index, download_complete=True, verified=not needs_crc, file_identity=identity,
                           local_md5=md5, md5_verified=md5 if not needs_crc else None, sha256=sha,
                           verification_method="pending_archive_crc" if needs_crc else "md5_sha256")
@@ -414,8 +414,9 @@ class ArchiveJobs:
                                                    cancel=self.app.cancel_events[job_id], progress=crc_progress)
             if tested != manifest:
                 raise self.s.StoreError("归档校验期间内容发生变化，不会解压或安装", 409)
-            # Hash every volume again after the whole-archive CRC check. Local
-            # SHA-256 binds later reuse/cleanup to these bytes, not Baidu metadata.
+            # Compare every volume after the complete archive test. A live hash
+            # from this attempt is reusable only while all stat fields remain
+            # unchanged; changed/unknown files still require a full read.
             volume_check = {**job["extraction"], "state": "verifying_volumes", "percent": None,
                             "bytes": None, "total_bytes": None, "checked_volumes": 0,
                             "total_volumes": len(job["archive_files"])}
@@ -480,7 +481,9 @@ class ArchiveJobs:
         file_identity = self.s.file_identity(temporary)
         if temporary.stat().st_size != candidate["size"] or result["size"] != candidate["size"]:
             raise self.s.StoreError("解压后的安装包大小不匹配", 409)
-        self.s.publish_without_replace(temporary, target)
+        self.app._remember_file_hash(job_id, temporary, (result["size"], result["md5"], result["sha256"]),
+                                    result.get("file_signature"))
+        self.app._publish_hashed_file(job_id, temporary, target)
         self.app.db.update(job_id, filename=filename, file={"name": filename, "size": candidate["size"], "fs_id": job["archive_source"]["fs_id"]},
                            local_path=str(target), sha256=result["sha256"], local_md5=result["md5"], file_identity=file_identity,
                            download_verified=True, archive_password="", extraction_temp=None,

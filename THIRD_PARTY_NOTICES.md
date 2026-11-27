@@ -1,6 +1,6 @@
 # 上游项目、构建依赖与许可说明
 
-PlayShelf 是 NAS 商店服务及 Web 界面。当前安装实现通过本地 HTTP API 调用原版 PS5Upload Engine，百度操作调用 `bdpan`，压缩包处理调用 7-Zip；没有把这些上游程序改称本项目自有实现。本 Git 仓库不提交上游二进制、网盘凭据、游戏文件或运行时封面缓存。
+PlayShelf 是 NAS 商店服务及 Web 界面。当前安装实现通过本地 HTTP API 调用原版 PS5Upload Engine，百度操作调用 `bdpan`，可选通过官方 `fnos-cli` 调用飞牛上的百度网盘应用，压缩包处理调用 7-Zip；没有把这些上游程序改称本项目自有实现。本 Git 仓库不提交上游二进制、网盘凭据、游戏文件或运行时封面缓存。
 
 ## 直接使用的组件
 
@@ -8,6 +8,7 @@ PlayShelf 是 NAS 商店服务及 Web 界面。当前安装实现通过本地 HT
 |---|---|---|
 | **PS5Upload** | Linux x64 Engine **12.6.30**，与商店同容器；负责 PS5 配对、传输、安装、库存、图标及管理 API。PS5 上仍需单独加载匹配的 Helper／payload。 | [项目](https://github.com/phantomptr/ps5upload)、[固定版本发布](https://github.com/phantomptr/ps5upload/releases/tag/v12.6.30)、[对应源码](https://github.com/phantomptr/ps5upload/tree/v12.6.30)。项目自身为 GPL-3.0-or-later；第三方组件另有许可，详见 [上游许可清单](https://github.com/phantomptr/ps5upload/blob/v12.6.30/LICENSES/README.md)，其中包含从 chiaki-ng 移植的 AGPL-3.0 代码。 |
 | **百度网盘 bdpan** | 官方安装器 **3.8.4**，构建时指定安装 CLI **3.9.0**；用于授权、目录、分享转存及下载。安装器版本与 CLI 版本不同。 | [官方项目](https://github.com/baidu-netdisk/bdpan-storage)、[所依据的安装脚本](https://github.com/baidu-netdisk/bdpan-storage/blob/68cf5c7ba3246036ca350af96d4123de459c22b3/skills/baidu-drive/scripts/install.sh)。该 Skill 仓库标注 [Apache-2.0](https://github.com/baidu-netdisk/bdpan-storage/blob/68cf5c7ba3246036ca350af96d4123de459c22b3/LICENSE)；这不等于确认另行下载的 CLI 二进制也适用同一许可。CLI 及百度服务使用条件以官方分发说明与账号协议为准。 |
+| **飞牛 fnOS CLI** | **0.6.2** Linux x64 原生程序，镜像路径 `/opt/fnos-cli/fnos-cli`；用于可选的飞牛百度网盘下载通道。运行时不需要 Node.js。飞牛系统、已授权的官方百度网盘应用及其服务不打包进镜像。 | [官方项目](https://github.com/fnnas-labs/fnos-cli-skill)、[固定版本发布](https://github.com/fnnas-labs/fnos-cli-skill/releases/tag/v0.6.2)、[发布清单](https://github.com/fnnas-labs/fnos-cli-skill/blob/v0.6.2/release.json)。官方固定发布包 `fnnas-labs-fnos-cli-0.6.2.tgz` 中的 `package/LICENSE` 标明 MIT，版权方为 Guangzhou TR Intelligent Manufacturing Technology Co., Ltd.；保留在镜像 `/usr/local/share/licenses/playshelf-third-party/fnos-cli/LICENSE`。百度网盘及 NAS 会员权益仍以官方应用和服务协议为准。 |
 | **7-Zip** | **26.06** Linux x64 静态 `7zzs`，在镜像内命名为 `7zz`；归档列表、完整性测试、解压。 | [官方网站](https://www.7-zip.org/)、[固定发布](https://github.com/ip7z/7zip/releases/tag/26.06)。随包 `License.txt` 列明 LGPL-2.1-or-later，以及部分代码的 unRAR 限制、BSD-2-Clause、BSD-3-Clause。原许可文件保留在镜像 `/usr/local/share/licenses/7zip/License.txt`。 |
 | **zxing-cpp** | **3.2.0** Python CPython 3.12 abi3 / manylinux x86_64 wheel；二维码图片识别。 | [项目](https://github.com/zxing-cpp/zxing-cpp)、[PyPI 固定版本](https://pypi.org/project/zxing-cpp/3.2.0/)、[Apache-2.0 许可](https://github.com/zxing-cpp/zxing-cpp/blob/v3.2.0/LICENSE)。wheel 的原始元数据及其随附许可证与模块一起解包到 `/opt/store-python`。 |
 | **Pillow** | Ubuntu `python3-pil`，用于图片解码、缩放与重编码。 | [项目](https://github.com/python-pillow/Pillow)、[许可](https://github.com/python-pillow/Pillow/blob/main/LICENSE)。Pillow／PIL 许可信息及相关依赖，以安装版本的 `/usr/share/doc` 版权文件为准。 |
@@ -21,7 +22,7 @@ PS5Upload 的许可索引包括完整上游发行项目的组件，也包含本�
 
 主要二进制的固定摘要也写在 `Dockerfile` 中；更换版本需同步核对来源、摘要、API 兼容性和回归测试。百度临时转存查询故障的自动重试规则还绑定已验证 CLI 的摘要，不能只替换安装器版本便视为兼容。
 
-`build/licenses/` 保存下载的 PS5Upload 根许可／`LICENSES` 文本、bdpan-storage 的仓库许可和 zxing-cpp 许可；7-Zip 的许可从已核验的官方归档提取。它们在构建镜像时随组件复制。`build/` 不进入 Git。
+`build/licenses/` 保存下载的 PS5Upload 根许可／`LICENSES` 文本、bdpan-storage 的仓库许可、zxing-cpp 许可和 fnOS CLI 许可；7-Zip 的许可从已核验的官方归档提取。fnOS CLI 的许可仅从固定 tag 的官方发布包中提取 `package/LICENSE`，不执行 npm 安装或包内代码；原生程序的压缩包和解压后文件分别校验 SHA-256。它们在构建镜像时随组件复制。`build/` 不进入 Git。
 
 `ca-certificates.crt` 从构建机 Python 信任的系统 CA 集合导出，或用 `--ca-bundle` 指定可信 PEM 文件；它是构建环境的信任根，不是来自某个固定版本的官方二进制，故不标成“官方固定 SHA-256”。
 

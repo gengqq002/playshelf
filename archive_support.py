@@ -493,7 +493,16 @@ class ArchiveExtractor:
                     raise ArchiveError("解压后文件大小不符，未生成可安装文件", 422, "size_mismatch")
                 output.flush()
                 os.fsync(output.fileno())
-            return {"size": size, "sha256": sha256.hexdigest(), "md5": md5.hexdigest()}
+                after = os.fstat(output.fileno())
+                signature = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+                if (not stat.S_ISREG(after.st_mode) or after.st_nlink != 1
+                        or (after.st_dev, after.st_ino) != owned_identity or after.st_size != size):
+                    raise ArchiveError("解压输出文件身份或大小发生变化", 409, "changed")
+            current = target.lstat()
+            if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
+                    or signature != (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns)):
+                raise ArchiveError("解压输出文件在关闭期间发生变化", 409, "changed")
+            return {"size": size, "sha256": sha256.hexdigest(), "md5": md5.hexdigest(), "file_signature": signature}
         except FileExistsError:
             raise ArchiveError("解压目标已存在，禁止覆盖", 409, "exists") from None
         except BaseException:

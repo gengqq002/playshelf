@@ -50,6 +50,11 @@ class CacheManager:
     def _guard(self, relative):
         jobs = self._jobs(relative)
         for job in jobs:
+            if job.get("download_backend") == "fnos" and any(
+                    s.get("submit_attempted") and s.get("pause_confirmed") is not True
+                    and s.get("phase") not in {"paused", "stopped", "failed", "handed_off"}
+                    for s in (job.get("fnos_downloads") or {}).values()):
+                raise CacheError("飞牛远端任务尚未确认停写，不能清理关联任务", 409)
             if job["id"] in self.app.active_jobs or job["phase"] not in {"completed", "failed", "cancelled", "interrupted", "ready_to_install", "awaiting_package"}:
                 raise CacheError("包含正在使用或排队中的任务，不能清理", 409)
             if job.get("install_attempted") and not job.get("installation_verified"):
@@ -142,7 +147,10 @@ class CacheManager:
                 if len(entries) >= 1000:
                     break
             usage = shutil.disk_usage(self.app.root)
-            settings = self.app.settings()
+            # This read holds the job control lock. Full settings may contact
+            # fnOS; use only local values so an outage cannot block job cancel.
+            settings = {key: self.app.db.setting(key, default) for key, default in
+                        (("download_subdir", ""), ("auto_cleanup", True), ("retain_hours", 24))}
             return {"root": str(self.app.root), "path": relative,
                     "parent": posixpath.dirname(relative) if relative else None,
                     "entries": entries, "usage": {"total_bytes": usage.total, "free_bytes": usage.free},

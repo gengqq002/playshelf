@@ -7,12 +7,14 @@ RUN sed -i 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g; s|http://s
     && rm -rf /var/lib/apt/lists/*
 COPY build/ps5upload-engine /usr/local/bin/ps5upload-engine
 COPY build/bdpan-installer-linux-amd64 /tmp/bdpan-installer
+COPY build/fnos-cli/fnos-cli /opt/fnos-cli/fnos-cli
 RUN echo '7e12197f57f56ddeec8de8123774116a053500cd1249602ef2263a9935e77aab  /usr/local/bin/ps5upload-engine' | sha256sum -c - \
     && echo '02050e9a5ed5c5ddc314bf920c103238a669366a130e3bd43a125d83fdd00548  /tmp/bdpan-installer' | sha256sum -c - \
-    && chmod 755 /usr/local/bin/ps5upload-engine /tmp/bdpan-installer \
+    && echo '08e6cd9f3017ce55b6d864ab304aba9d054b6a2af9d421a648e4d13ac62b0572  /opt/fnos-cli/fnos-cli' | sha256sum -c - \
+    && chmod 755 /usr/local/bin/ps5upload-engine /tmp/bdpan-installer /opt/fnos-cli/fnos-cli \
     && /tmp/bdpan-installer --yes --keep --dir /opt/bdpan --version 3.9.0 \
     && rm /tmp/bdpan-installer
-ENV PATH="/opt/bdpan:${PATH}"
+ENV PATH="/opt/fnos-cli:/opt/bdpan:${PATH}"
 RUN echo "657392621152ba79a4caf6942eaf3b26ec56b25b03d39456ae227fc680434742  $(command -v bdpan)" | sha256sum -c - \
     && bdpan version --no-check-update && ldd /usr/local/bin/ps5upload-engine
 
@@ -34,7 +36,8 @@ RUN echo '0b58a64e71ebdf53751cd954cad1cc552c6a11ef51336bee6acafbdc54c28c1f  /usr
     && chmod 755 /usr/local/bin/7zz \
     && /usr/local/bin/7zz i > /tmp/7zip-formats.txt \
     && grep -q Rar /tmp/7zip-formats.txt
-COPY server.py run.py cache_manager.py resource_sources.py console_manager.py cloud_accounts.py site_2468c_adapter.py source_discovery.py resource_search.py archive_support.py archive_jobs.py catalog_view.py /app/
+COPY server.py run.py cache_manager.py resource_sources.py console_manager.py cloud_accounts.py fnos_download.py fnos_store.py site_2468c_adapter.py source_discovery.py resource_search.py archive_support.py archive_jobs.py catalog_view.py /app/
+COPY cloud_control.py cloud_settings.py cloud_authorization.py /app/
 COPY web /app/web
 EXPOSE 7080 19113
 CMD ["python3", "/app/run.py"]

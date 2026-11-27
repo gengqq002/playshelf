@@ -170,6 +170,8 @@ class NativeArchiveTests(unittest.TestCase):
         result = self.extractor.extract(paths[0], listing["entries"][0], target, progress=samples.append)
         self.assertEqual(target.read_bytes(), payload)
         self.assertEqual(result["sha256"], hashlib.sha256(payload).hexdigest())
+        info = target.stat()
+        self.assertEqual(result["file_signature"], (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
         self.assertEqual(samples[-1]["percent"], 100)
         self.assertGreater(len(paths), 1)
 

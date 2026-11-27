@@ -5,6 +5,7 @@ Python 3.10+ standard library only. HTTPS certificate validation stays enabled.
 Existing files with a different digest cause a failure, not an automatic update.
 """
 import argparse
+import gzip
 import hashlib
 import os
 from pathlib import Path
@@ -24,6 +25,14 @@ DOWNLOADS = {
     "bdpan-installer-linux-amd64": (
         "https://issuecdn.baidupcs.com/issue/netdisk/ai-bdpan/installer/3.8.4/bdpan-installer-linux-amd64",
         "02050e9a5ed5c5ddc314bf920c103238a669366a130e3bd43a125d83fdd00548"),
+    "fnos-cli-0.6.2-linux-x64.gz": (
+        "https://github.com/fnnas-labs/fnos-cli-skill/releases/download/v0.6.2/fnos-cli-0.6.2-linux-x64.gz",
+        "f3233408662bf667355135771ce0d6db856ef334f16c5a552a53970976ffdc79"),
+    # The release tag has no root LICENSE. Extract only package/LICENSE from
+    # the pinned official release package; never install or execute its code.
+    "fnnas-labs-fnos-cli-0.6.2.tgz": (
+        "https://github.com/fnnas-labs/fnos-cli-skill/releases/download/v0.6.2/fnnas-labs-fnos-cli-0.6.2.tgz",
+        "19f28e0b42e399e9c790f9c8c3ad904fbac4be6c283d51c37e1c3f9713da7f66"),
     "zxing-cpp.whl": (
         "https://files.pythonhosted.org/packages/be/ae/8a2e64399ca41ec604fa3c02968d73135b388a0649b20dd4defdeb3d95ac/zxing_cpp-3.2.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
         "4e4731740113992feb35601c5c322aac7c96a7d89c5b956337c95ff53c8a3a65"),
@@ -54,6 +63,8 @@ EXTRACTED = {
     "7zzs": "0b58a64e71ebdf53751cd954cad1cc552c6a11ef51336bee6acafbdc54c28c1f",
     "License.txt": "1790374e5352329cedb46ee3808930a88e9ca2f08b82b10fcf5cf605d2c301b1",
 }
+FNOS_BINARY_SHA256 = "08e6cd9f3017ce55b6d864ab304aba9d054b6a2af9d421a648e4d13ac62b0572"
+FNOS_LICENSE_SHA256 = "5e19aabf43e19a283afe448ebce49453d81693e65b23b87d860f58e109728dfa"
 
 
 def sha256(path):
@@ -118,8 +129,29 @@ def prepare(build, context, verify_only):
                 raise ValueError(f"Unexpected archive member: {name}")
             with archive.extractfile(matches[0]) as source:
                 atomic_write(path, source, expected)
+
+    path = build / "fnos-cli" / "fnos-cli"
+    if path.exists() or path.is_symlink() or verify_only:
+        check(path, FNOS_BINARY_SHA256)
+    else:
+        with gzip.open(build / "fnos-cli-0.6.2-linux-x64.gz", "rb") as source:
+            atomic_write(path, source, FNOS_BINARY_SHA256)
+    print("Verified fnos-cli/fnos-cli", flush=True)
+
+    path = build / "licenses" / "fnos-cli" / "LICENSE"
+    if path.exists() or path.is_symlink() or verify_only:
+        check(path, FNOS_LICENSE_SHA256)
+    else:
+        with tarfile.open(build / "fnnas-labs-fnos-cli-0.6.2.tgz", "r:gz") as archive:
+            matches = [member for member in archive.getmembers() if member.name == "package/LICENSE"]
+            if len(matches) != 1 or not matches[0].isfile() or matches[0].size > 1024 * 1024:
+                raise ValueError("Unexpected fnOS CLI license archive member")
+            with archive.extractfile(matches[0]) as source:
+                atomic_write(path, source, FNOS_LICENSE_SHA256)
+    print("Verified licenses/fnos-cli/LICENSE", flush=True)
+
     if not verify_only:
-        for relative in ("ps5upload-engine", "bdpan-installer-linux-amd64", "7zip-linux/7zzs"):
+        for relative in ("ps5upload-engine", "bdpan-installer-linux-amd64", "7zip-linux/7zzs", "fnos-cli/fnos-cli"):
             (build / relative).chmod(0o755)
 
 

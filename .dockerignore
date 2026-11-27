@@ -7,6 +7,11 @@
 !resource_sources.py
 !console_manager.py
 !cloud_accounts.py
+!cloud_control.py
+!cloud_settings.py
+!cloud_authorization.py
+!fnos_download.py
+!fnos_store.py
 !site_2468c_adapter.py
 !source_discovery.py
 !resource_search.py
@@ -22,6 +27,8 @@
 !build/ca-certificates.crt
 !build/ps5upload-engine
 !build/bdpan-installer-linux-amd64
+!build/fnos-cli/
+!build/fnos-cli/fnos-cli
 !build/zxing-cpp.whl
 !build/7zip-linux/
 !build/7zip-linux/7zzs

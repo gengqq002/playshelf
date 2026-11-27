@@ -43,15 +43,20 @@ from archive_jobs import ArchiveJobs
 from archive_support import ArchiveError, ArchiveCancelled
 from catalog_view import build_catalog_view
 from cloud_accounts import CloudAccounts, inspect_whoami
+from fnos_store import FnosStore
+from fnos_download import FnosError, FnosCancelled
+from cloud_control import CloudControl
+from cloud_settings import CloudSettingsError
+from cloud_authorization import CloudAuthorizationError
 
 
-RUNNING = {"validating", "transferring_cloud", "downloading", "verifying", "waiting_console", "installing", "inspecting_archive", "extracting"}
+RUNNING = {"validating", "transferring_cloud", "downloading", "verifying", "waiting_console", "installing", "inspecting_archive", "extracting", "cancelling"}
 TERMINAL = {"completed", "failed", "cancelled", "interrupted", "ready_to_install"}
 PUBLIC_JOB_FIELDS = (
     "id", "title", "filename", "phase", "percent", "download", "transfer",
     "installation", "error", "created_at", "updated_at", "mode", "retain_hours",
     "cleanup_at", "cleaned_at", "cleanup_error",
-    "archive", "extraction", "retry", "verification",
+    "archive", "extraction", "retry", "verification", "download_backend",
 )
 
 
@@ -236,6 +241,14 @@ def file_identity(path):
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise StoreError("任务文件不再是独立的普通文件", 409)
     return {"device": info.st_dev, "inode": info.st_ino}
+
+
+def file_signature(path):
+    """A transient content-change witness, separate from persisted ownership."""
+    info = os.stat(path, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise StoreError("任务文件不再是独立的普通文件", 409)
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def publish_without_replace(source, target):
@@ -684,12 +697,19 @@ class StoreApp:
             self.db.set_setting("retain_hours", 24)
         self.baidu = baidu or BaiduClient(self.config.bdpan_command)
         self.cloud_accounts = CloudAccounts(self.baidu)
+        self.fnos = FnosStore(self.root, self.config.data_dir)
         self.engine = engine or EngineClient(self.config.engine_url)
         self.control_lock = threading.RLock()
         # Share validation may take time. Serialize creation independently so
         # duplicate HTTP requests cannot validate/create twice or block cancel.
         self.job_creation_lock = threading.Lock()
+        self.cloud = CloudControl(self)
+        self.cloud.rebuild_fnos()
         self.active_jobs = set()
+        # Never persist hash proofs or share them across worker attempts. On
+        # Windows st_ctime is creation time, so keep the conservative full read.
+        self._hash_cache_supported = os.name == "posix"
+        self._hash_runs = threading.local()
         self.stop_event = threading.Event()
         self.wake = threading.Event()
         self.cancel_events = {}
@@ -713,6 +733,7 @@ class StoreApp:
         for job in self.db.items("jobs"):
             resumable_retry = (job["phase"] in {"validating", "transferring_cloud", "downloading", "interrupted"}
                                and any(r.get("state") in {"waiting", "running"} for r in (job.get("baidu_retry_state") or {}).values())
+                               and not job.get("cancel_requested")
                                and not job.get("install_attempted") and not job.get("engine_job"))
             if resumable_retry:
                 self.db.update(job["id"], phase="queued", error=None)
@@ -782,14 +803,29 @@ class StoreApp:
         return directory, final, temporary
 
     def settings(self):
+        fnos = self.fnos.check()
         return {"ps5_addr": self.db.setting("ps5_addr"), "retain_hours": self.db.setting("retain_hours", 24),
                 "download_root": str(self.root), "download_subdir": self.db.setting("download_subdir", ""),
                 "auto_cleanup": self.db.setting("auto_cleanup", True),
+                "download_backend": self.db.setting("download_backend", "bdpan"),
+                "fnos_available": fnos["auth_state"] == "valid" and fnos["verified_mapping"],
                 "console_cleanup_roots": self.db.setting("console_cleanup_roots", ["/data/ps5-store"])}
 
+    def fnos_account(self, force=False):
+        return {**self.fnos.check(force=force), "download_backend": self.db.setting("download_backend", "bdpan")}
+
     def change_settings(self, data):
-        if set(data) - {"ps5_addr", "retain_hours", "download_subdir", "auto_cleanup", "console_cleanup_roots"}:
+        if set(data) - {"ps5_addr", "retain_hours", "download_subdir", "auto_cleanup", "console_cleanup_roots", "download_backend"}:
             raise StoreError("包含不支持的设置字段")
+        backend = data.get("download_backend")
+        if "download_backend" in data:
+            if not isinstance(backend, str) or backend not in {"bdpan", "fnos"}:
+                raise StoreError("下载引擎无效")
+            if backend == "fnos":
+                try:
+                    self.fnos.require_available()
+                except FnosError as exc:
+                    raise StoreError(str(exc), exc.status) from None
         address = valid_console_address(data["ps5_addr"]) if "ps5_addr" in data else None
         retain = integer(data["retain_hours"], "保留小时数", -1, 87600) if "retain_hours" in data else None
         subdir = download_subdir(data["download_subdir"]) if "download_subdir" in data else None
@@ -817,6 +853,8 @@ class StoreApp:
                         raise StoreError("下载子目录不是安全目录", 409)
             if address:
                 self.db.set_setting("ps5_addr", address)
+            if backend is not None:
+                self.db.set_setting("download_backend", backend)
             if retain is not None:
                 self.db.set_setting("retain_hours", retain)
             if subdir is not None:
@@ -940,7 +978,8 @@ class StoreApp:
     @staticmethod
     def public_job(job):
         value = {key: job.get(key) for key in PUBLIC_JOB_FIELDS}
-        value["can_cancel"] = (job["phase"] not in TERMINAL and job["phase"] != "installing"
+        value["download_backend"] = job.get("download_backend", "bdpan")
+        value["can_cancel"] = (job["phase"] not in TERMINAL and job["phase"] not in {"installing", "cancelling"}
                                and not job.get("engine_job") and not job.get("install_attempted"))
         value["can_recheck"] = (job["phase"] in {"failed", "interrupted"} and bool(job.get("engine_job"))
                                 and job.get("install_attempted") is True and not job.get("cleaned_at"))
@@ -948,6 +987,7 @@ class StoreApp:
 
     def create_job(self, data):
         with self.job_creation_lock:
+            self.cloud.job_guard()
             return self._create_job(data)
 
     def _create_job(self, data):
@@ -996,6 +1036,8 @@ class StoreApp:
                     raise StoreError("这个文件已有未结束的任务", 409)
             job_id = uuid.uuid4().hex
             job = {"id": job_id, "owner": secrets.token_hex(24), "title": title, "filename": selected["name"],
+                   "download_backend": self.db.setting("download_backend", "bdpan"),
+                   "cloud_revisions": self.cloud.revisions(),
                    "download_subdir": self.db.setting("download_subdir", ""),
                    "phase": "queued", "percent": None, "mode": mode, "retain_hours": retain,
                    "share_url": url, "share_pwd": password, "file": selected,
@@ -1015,16 +1057,32 @@ class StoreApp:
         return self.public_job(job)
 
     def action(self, job_id, action, data=None):
+        # Cancellation must not wait for a different request's slow share
+        # validation. Only re-enqueue operations serialize with auth changes.
+        if action in {"retry", "install", "recheck"}:
+            with self.job_creation_lock:
+                return self._action(job_id, action, data)
+        return self._action(job_id, action, data)
+
+    def _action(self, job_id, action, data=None):
         with self.control_lock:
             job = self.db.get_job(job_id)
             if action == "cancel":
+                if job["phase"] == "cancelling":
+                    raise StoreError("正在确认飞牛下载停止，请等待", 409)
                 if job["phase"] == "installing" or job.get("engine_job") or job.get("install_attempted"):
                     raise StoreError("PS5 可能仍在安装，不能安全取消；请等待核验结果", 409)
                 if job["phase"] in TERMINAL:
                     raise StoreError("当前任务已结束，不能取消", 409)
+                result = ({"phase": "cancelling", "error": None}
+                          if job.get("download_backend") == "fnos" and job_id in self.active_jobs
+                          else self._cancel_result(job_id))
+                # An unconfirmed pause may end as interrupted. Preserve the
+                # user's stop intent so stale retry records cannot auto-resume.
+                job = self.db.update(job_id, **result, cancel_requested=True)
                 self.cancel_events.setdefault(job_id, threading.Event()).set()
-                job = self.db.update(job_id, phase="cancelled", error=None)
             elif action in {"retry", "install", "recheck"}:
+                self.cloud.job_guard(job)
                 allowed = {"failed", "interrupted"} if action in {"retry", "recheck"} else {"ready_to_install"}
                 if job["phase"] not in allowed:
                     raise StoreError("当前任务状态不支持此操作", 409)
@@ -1033,7 +1091,7 @@ class StoreApp:
                 if job.get("cleaned_at"):
                     raise StoreError("本地文件已按保留策略清理，请创建新任务", 409)
                 self.cancel_events[job_id] = threading.Event()
-                changes = {"phase": "queued", "error": None}
+                changes = {"phase": "queued", "error": None, "cancel_requested": False}
                 if action == "retry":
                     changes.update(retry=None, baidu_retry_state={})
                 if data is not None and "archive_password" in data:
@@ -1093,6 +1151,7 @@ class StoreApp:
 
     def close(self):
         self.stop_event.set()
+        self.cloud.close()
         with self.control_lock:
             for job in self.db.items("jobs"):
                 if job["phase"] in RUNNING and job["phase"] != "installing":
@@ -1203,9 +1262,11 @@ class StoreApp:
             if self.stop_event.is_set():
                 return
             self.active_jobs.add(job_id)
+        self._hash_runs.job_id, self._hash_runs.proofs = job_id, {}
         try:
             self._phase(job_id, "validating", error=None)
             job = self.db.get_job(job_id)
+            self.cloud.job_guard(job)
             if job.get("engine_job"):
                 self._recheck_install(job_id)
                 return
@@ -1227,21 +1288,87 @@ class StoreApp:
                 return
             self._install(job_id, final)
         except (Cancelled, ArchiveCancelled):
-            self.db.update(job_id, phase="interrupted" if self.stop_event.is_set() else "cancelled",
-                           error="服务停止，任务待恢复核验" if self.stop_event.is_set() else None)
+            self.db.update(job_id, **self._cancel_result(job_id))
         except Exception as exc:
             phase = "interrupted" if self.stop_event.is_set() else "failed"
-            message = safe_error(exc) if isinstance(exc, (StoreError, ArchiveError)) else "任务发生内部错误，未确认成功；请检查服务日志"
+            message = safe_error(exc) if isinstance(exc, (StoreError, ArchiveError, CloudSettingsError)) else "任务发生内部错误，未确认成功；请检查服务日志"
             if not self.stop_event.is_set() and self.cancel_events.get(job_id, threading.Event()).is_set():
-                phase, message = "cancelled", None
+                result = self._cancel_result(job_id)
+                phase, message = result["phase"], result["error"]
             self.db.update(job_id, phase=phase, error=message)
             print(f"job {job_id}: {type(exc).__name__}: {safe_error(exc)}", flush=True)
         finally:
+            self._hash_runs.job_id, self._hash_runs.proofs = None, {}
             with self.control_lock:
                 self.active_jobs.discard(job_id)
 
+    def _cancel_result(self, job_id):
+        job = self.db.get_job(job_id)
+        states = (job.get("fnos_downloads") or {}).values()
+        if job.get("download_backend") == "fnos" and any(
+                s.get("submit_attempted") and s.get("pause_confirmed") is not True
+                and s.get("phase") not in {"paused", "stopped", "failed", "handed_off"} for s in states):
+            return {"phase": "interrupted", "error": "飞牛远端停止尚未确认，暂存文件保留；请检测飞牛任务后重试核验"}
+        return {"phase": "interrupted" if self.stop_event.is_set() else "cancelled",
+                "error": "服务停止，任务待恢复核验" if self.stop_event.is_set() else None}
+
+    def _hash_proofs(self, job_id):
+        if self._hash_cache_supported and getattr(self._hash_runs, "job_id", None) == job_id:
+            return self._hash_runs.proofs
+        return None
+
+    @staticmethod
+    def _hash_path(path):
+        return os.path.normcase(os.path.abspath(path))
+
+    def _remember_file_hash(self, job_id, path, result, signature):
+        """Accept only a live reader/writer's proof, never one loaded from DB."""
+        if signature is None:
+            return  # Older/injected extractors must fall back to a full read.
+        if (len(signature) != 5 or tuple(signature) != file_signature(path)
+                or result[0] != signature[2] or not re.fullmatch(r"[0-9a-f]{32}", result[1])
+                or not re.fullmatch(r"[0-9a-f]{64}", result[2])):
+            raise StoreError("校验后文件发生变化，不能复用校验结果", 409)
+        proofs = self._hash_proofs(job_id)
+        if proofs is not None:
+            proofs[self._hash_path(path)] = (tuple(signature), tuple(result))
+
+    def _publish_hashed_file(self, job_id, source, target):
+        """Carry a live proof through our no-replace publication only."""
+        proofs = self._hash_proofs(job_id)
+        proof = proofs.get(self._hash_path(source)) if proofs is not None else None
+        before = file_signature(source)
+        if proof and proof[0] != before:
+            raise StoreError("发布前文件发生变化，已停止", 409)
+        publish_without_replace(source, target)
+        after = file_signature(target)
+        # Rename/link publication may legitimately change ctime, but not inode,
+        # device, size or mtime. Only this owned operation may refresh ctime.
+        if after[:4] != before[:4]:
+            raise StoreError("发布期间文件身份或内容发生变化，已停止", 409)
+        if proofs is not None:
+            proofs.pop(self._hash_path(source), None)
+        if proof:
+            self._remember_file_hash(job_id, target, proof[1], after)
+
     def _hash_file(self, job_id, path, operation="reuse_package", label="校验已下载安装包"):
         """Expose one NAS read pass without rewriting completed transfer stages."""
+        self._checkpoint(job_id)
+        before = file_signature(path)
+        proofs = self._hash_proofs(job_id)
+        proof = proofs.get(self._hash_path(path)) if proofs is not None else None
+        if proof and proof[0] == before:
+            with self.control_lock:
+                self._checkpoint(job_id)
+                self.db.update(job_id, verification={"state": "completed", "operation": operation,
+                    "label": label + "（复用本次校验，文件未变化）", "file_name": Path(path).name,
+                    "bytes": None, "total_bytes": before[2], "percent": None,
+                    "reused": True, "method": "same_run_unchanged", "updated_at": timestamp()})
+            if file_signature(path) == before:
+                return proof[1]
+        if proofs is not None:
+            proofs.pop(self._hash_path(path), None)
+        before = file_signature(path)
         started = timestamp()
         last_save = [None]
         snapshot = [{"state": "hashing", "operation": operation, "label": label, "file_name": Path(path).name,
@@ -1258,6 +1385,7 @@ class StoreApp:
             last_save[0] = now
         try:
             result = file_hashes(path, cancel=lambda: self._checkpoint(job_id), progress=progress)
+            self._remember_file_hash(job_id, path, result, before)
             with self.control_lock:
                 self._checkpoint(job_id)
                 self.db.update(job_id, verification={**snapshot[0], "state": "completed", "updated_at": timestamp()})
@@ -1290,8 +1418,8 @@ class StoreApp:
         if final.stat().st_size != job["file"]["size"]:
             raise StoreError("本地文件与任务校验记录不符，不会覆盖", 409)
         if not verify_content:
-            # Only preparation for _install may defer this read; _install must
-            # still hash the complete package before any install submission.
+            # _install checks either a live unchanged proof from this attempt
+            # or performs a full read before any install submission.
             return True
         if job["id"] in self.active_jobs:
             size, md5, sha256 = self._hash_file(job["id"], final, operation, label)
@@ -1343,7 +1471,7 @@ class StoreApp:
         self.job_paths(job)
         if final.exists():
             raise StoreError("目标文件已经存在，不会覆盖", 409)
-        if temporary.exists():
+        if temporary.exists() and job.get("download_backend", "bdpan") != "fnos":
             # Only this exact, previously claimed temporary path may be replaced.
             if not job.get("temporary_owned") or not temporary.is_file() or temporary.stat().st_nlink != 1:
                 raise StoreError("存在未知临时文件，不会覆盖", 409)
@@ -1355,7 +1483,7 @@ class StoreApp:
         last_save = [0.0]
 
         def progress(line):
-            value = download_progress(line, job["file"]["size"])
+            value = line if isinstance(line, dict) else download_progress(line, job["file"]["size"])
             if value and (time.monotonic() - last_save[0] >= 0.3 or value["percent"] == 100):
                 last_save[0] = time.monotonic()
                 self.db.update(job_id, download=value, percent=value["percent"])
@@ -1365,7 +1493,7 @@ class StoreApp:
             if download_started[0]:
                 self._obtain_cloud_file(job_id)
                 self.job_paths(job)
-                if temporary.exists():
+                if temporary.exists() and job.get("download_backend", "bdpan") != "fnos":
                     current = self.db.get_job(job_id)
                     if not current.get("temporary_owned"):
                         raise StoreError("重试下载发现未知临时文件，不会覆盖", 409)
@@ -1375,7 +1503,7 @@ class StoreApp:
                 self._restore_baidu_retry(job_id, "download:file")
                 last_save[0] = 0.0
             download_started[0] = True
-            self.baidu.download(job["cloud_file"]["path"], temporary, self.cancel_events[job_id], progress)
+            self._download_transport(job_id, "single", job["cloud_file"], temporary, progress)
         self._baidu_call(job_id, "download:file", "下载当前安装包", download_once, kind="download")
         self._phase(job_id, "verifying")
         self.job_paths(job)
@@ -1387,10 +1515,34 @@ class StoreApp:
         # Recheck the destination before rename. Per-job directories are private.
         if final.exists() or final.is_symlink():
             raise StoreError("目标出现未知文件，不会覆盖", 409)
-        publish_without_replace(temporary, final)
+        self._publish_hashed_file(job_id, temporary, final)
         self.db.update(job_id, download_verified=True, local_md5=md5, sha256=sha256, local_path=str(final),
                        file_identity=identity,
                        download={"bytes": size, "total_bytes": size, "percent": 100, "speed_bps": 0})
+
+    def _download_transport(self, job_id, operation, cloud_file, temporary, progress):
+        job = self.db.get_job(job_id)
+        if job.get("download_backend", "bdpan") == "bdpan":
+            return self.baidu.download(cloud_file["path"], temporary, self.cancel_events[job_id], progress)
+        from fnos_download import FnosDownloader
+        try:
+            mapping = self.fnos.require_available()
+            downloader = FnosDownloader(self.fnos.client, mapping, download_root=self.root,
+                                        expected_uk=self.fnos.expected_uk, verify_mapping=self.fnos.verify_mapping)
+            def load_state():
+                return (self.db.get_job(job_id).get("fnos_downloads") or {}).get(operation)
+            def save_state(state):
+                with self.control_lock:
+                    states = dict(self.db.get_job(job_id).get("fnos_downloads") or {})
+                    states[operation] = state
+                    self.db.update(job_id, fnos_downloads=states)
+            return downloader.download(cloud_file, temporary, operation_key=job_id + "-" + operation,
+                load_state=load_state, save_state=save_state,
+                cancel=self.cancel_events[job_id], progress=progress)
+        except FnosCancelled:
+            raise Cancelled() from None
+        except FnosError as exc:
+            raise StoreError(str(exc), exc.status) from None
 
     @staticmethod
     def _matching_artifact(package, size, artifacts):
@@ -1446,6 +1598,7 @@ class StoreApp:
     def _install(self, job_id, final):
         job = self._phase(job_id, "verifying")
         self._reuse_download(job, final, operation="preinstall_package", label="安装前校验安装包")
+        source_signature = file_signature(final)
         package = self._parsed_package(self.engine.parse(final), job["file"]["size"])
         address = job.get("console_address") or self.db.setting("ps5_addr")
         self.db.update(job_id, package=package, console_address=address)
@@ -1479,6 +1632,8 @@ class StoreApp:
         preflight = self.engine.preflight(address, package, job["file"]["size"])
         if preflight.get("state") != "not_installed":
             raise StoreError("安装预检不是 not_installed，已阻止覆盖（" + safe_error(preflight.get("state", "unknown")) + "）", 409)
+        if file_signature(final) != source_signature:
+            raise StoreError("等待安装期间来源文件发生变化，未提交安装", 409)
         # Persist before the side effect; an uncertain POST never gets replayed.
         self._phase(job_id, "installing", install_attempted=True,
                     installation={"state": "installing", "verdict": None, "path": None})
@@ -1726,6 +1881,23 @@ def make_handler(app):
                     result = app.cloud_accounts.list_accounts()
                 elif path == "/api/cloud/baidu/check" and method == "POST":
                     result = app.cloud_accounts.check(force=True)
+                elif path == "/api/cloud/fnos" and method == "GET":
+                    result = app.fnos_account()
+                elif path == "/api/cloud/fnos/check" and method == "POST":
+                    result = app.fnos_account(force=True)
+                elif path == "/api/cloud/config" and method in {"GET", "POST"}:
+                    result = app.cloud.config() if method == "GET" else app.cloud.update(data)
+                elif path == "/api/cloud/fnos/bind" and method == "POST":
+                    result = app.cloud.bind()
+                elif path == "/api/cloud/fnos/mapping" and method == "POST":
+                    result = app.cloud.verify_mapping()
+                elif path == "/api/cloud/auth/start" and method == "POST":
+                    result = app.cloud.start_auth(data)
+                elif (match := re.fullmatch(r"/api/cloud/auth/([a-zA-Z0-9_-]{16,128})(?:/(code|cancel))?", path)):
+                    action = match[2] or "status"
+                    if method != ("GET" if action == "status" else "POST"):
+                        raise StoreError("接口不存在", 404)
+                    result = app.cloud.auth_action(match[1], action, data)
                 elif path == "/api/catalog":
                     result = build_catalog_view(app.db.items("catalog")) if method == "GET" else app.add_catalog(data)
                     status = 201 if method == "POST" else 200
@@ -1794,7 +1966,8 @@ def make_handler(app):
                     else:
                         raise StoreError("接口不存在", 404)
                 self.reply(status, result)
-            except (StoreError, CacheError, ResourceError, ConsoleError, DiscoveryError, ArchiveError) as exc:
+            except (StoreError, CacheError, ResourceError, ConsoleError, DiscoveryError, ArchiveError,
+                    FnosError, CloudSettingsError, CloudAuthorizationError) as exc:
                 self.reply(exc.status, {"error": safe_error(exc)})
             except (BrokenPipeError, ConnectionResetError):
                 pass
