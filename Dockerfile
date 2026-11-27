@@ -34,7 +34,7 @@ RUN echo '0b58a64e71ebdf53751cd954cad1cc552c6a11ef51336bee6acafbdc54c28c1f  /usr
     && chmod 755 /usr/local/bin/7zz \
     && /usr/local/bin/7zz i > /tmp/7zip-formats.txt \
     && grep -q Rar /tmp/7zip-formats.txt
-COPY server.py run.py cache_manager.py resource_sources.py console_manager.py site_2468c_adapter.py source_discovery.py resource_search.py archive_support.py archive_jobs.py catalog_view.py /app/
+COPY server.py run.py cache_manager.py resource_sources.py console_manager.py cloud_accounts.py site_2468c_adapter.py source_discovery.py resource_search.py archive_support.py archive_jobs.py catalog_view.py /app/
 COPY web /app/web
 EXPOSE 7080 19113
 CMD ["python3", "/app/run.py"]

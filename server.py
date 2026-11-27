@@ -42,6 +42,7 @@ from console_manager import ConsoleManager, ConsoleError
 from archive_jobs import ArchiveJobs
 from archive_support import ArchiveError, ArchiveCancelled
 from catalog_view import build_catalog_view
+from cloud_accounts import CloudAccounts, inspect_whoami
 
 
 RUNNING = {"validating", "transferring_cloud", "downloading", "verifying", "waiting_console", "installing", "inspecting_archive", "extracting"}
@@ -450,8 +451,17 @@ class BaiduClient:
             if "百度授权不可用" in str(exc):
                 self.authenticated = False
                 self.auth_checked_at = time.monotonic()
+            elif args and args[0] == "whoami":
+                self.authenticated = None
+                self.auth_checked_at = time.monotonic()
             raise
-        self.authenticated = True
+        if args and args[0] == "whoami":
+            try:
+                self.authenticated = inspect_whoami(result)["authenticated"]
+            except ValueError:
+                self.authenticated = None
+        else:
+            self.authenticated = True
         self.auth_checked_at = time.monotonic()
         return result
 
@@ -459,9 +469,7 @@ class BaiduClient:
         if self.authenticated is not None and time.monotonic() - self.auth_checked_at < 60:
             return self.authenticated
         try:
-            result = unwrap(self.call(["whoami"], timeout=12))
-            if isinstance(result, dict):
-                self.authenticated = bool(result.get("authenticated") is True and result.get("has_valid_token") is True)
+            self.call(["whoami"], timeout=12)
         except StoreError:
             self.authenticated = None
         return self.authenticated
@@ -675,6 +683,7 @@ class StoreApp:
         if self.db.setting("retain_hours") is None:
             self.db.set_setting("retain_hours", 24)
         self.baidu = baidu or BaiduClient(self.config.bdpan_command)
+        self.cloud_accounts = CloudAccounts(self.baidu)
         self.engine = engine or EngineClient(self.config.engine_url)
         self.control_lock = threading.RLock()
         # Share validation may take time. Serialize creation independently so
@@ -1713,6 +1722,10 @@ def make_handler(app):
                     result = {"ok": True}
                 elif path == "/api/status" and method == "GET":
                     result = app.status()
+                elif path == "/api/cloud/accounts" and method == "GET":
+                    result = app.cloud_accounts.list_accounts()
+                elif path == "/api/cloud/baidu/check" and method == "POST":
+                    result = app.cloud_accounts.check(force=True)
                 elif path == "/api/catalog":
                     result = build_catalog_view(app.db.items("catalog")) if method == "GET" else app.add_catalog(data)
                     status = 201 if method == "POST" else 200

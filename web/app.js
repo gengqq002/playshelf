@@ -4,7 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const SESSION_KEY = 'playshelf.access-token';
   const RESOURCE_PAGE_SIZE = 48;
-  const PAGES = { library: '网盘资源库', console: '主机游戏', jobs: '下载任务', sources: '资源站', storage: '存储管理', settings: '商店设置' };
+  const PAGES = { library: '网盘资源库', console: '主机游戏', jobs: '下载任务', sources: '资源站', storage: '存储管理', cloud: '网盘管理', settings: '商店设置' };
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const ICONS = {
     'chevron-up': ['m6 15 6-6 6 6'],
@@ -54,6 +54,7 @@
     formatFilter: 'all', showUnknown: false, variantGame: null, variantFormat: 'all', variantPage: 1,
     query: '', catalogPage: 1, catalogLoaded: false, jobsLoaded: false, jobsSignature: '',
     polling: false, timer: null, jobsTimer: null, jobsPolling: false, jobsRequest: null, jobsSyncedAt: null, jobsError: '', pendingActions: new Set(),
+    cloudAccount: null, cloudLoading: false, cloudError: '', cloudStale: false, cloudRequest: null, cloudSeq: 0, cloudTimer: null,
     share: null, browseSeq: 0, submittingJob: false, packageChoice: null, packageSubmitting: false, passwordRetryJob: null, passwordRetrySubmitting: false,
     consoleData: null, installed: [], installedAddress: '', installedQuery: '', consoleLoaded: false, consoleLoading: false,
     sources: [], sourcesLoaded: false, sourceLoading: false, editingSource: null, pendingSources: new Set(), sourceRuns: new Map(), sourcePollTick: 0,
@@ -214,6 +215,7 @@
     state.consoleLoaded = false; state.sourcesLoaded = false; state.storageLoaded = false;
     state.consoleData = null; state.installed = []; state.sources = []; state.storageData = null;
     state.installedAddress = '';
+    resetCloudAccounts(true);
     resetConsoleCovers();
     state.catalog = []; state.games = []; state.catalogCounts = {}; state.variantGame = null;
     state.sourceRuns.clear(); state.storageSelected.clear(); state.appDetailSeq += 1; state.storageSeq += 1;
@@ -259,6 +261,7 @@
 
   function showPage(page, updateHistory = true) {
     if (!Object.keys(PAGES).includes(page)) page = 'library';
+    if (state.page === 'cloud' && page !== 'cloud') resetCloudAccounts();
     state.page = page;
     for (const name of Object.keys(PAGES)) $(`page-${name}`).hidden = name !== page;
     document.querySelectorAll('.nav-item').forEach((node) => {
@@ -273,6 +276,7 @@
       if (page === 'console' && !state.consoleLoaded) loadConsole();
       if (page === 'sources' && !state.sourcesLoaded) loadSources();
       if (page === 'storage' && !state.storageLoaded) loadStorage();
+      if (page === 'cloud') loadCloudAccounts();
     }
   }
 
@@ -355,9 +359,9 @@
     $('engine-state').textContent = engine.online ? '运行中' : '未连接';
     $('engine-state').className = engine.online ? 'online' : 'offline';
     $('engine-version').textContent = engine.version || '—';
-    const authenticated = data.download?.authenticated === true;
-    $('download-auth-state').textContent = authenticated ? '已授权' : '需要授权';
-    $('download-auth-state').className = authenticated ? 'online' : 'offline';
+    const authenticated = data.download?.authenticated;
+    $('download-auth-state').textContent = authenticated === true ? '已授权' : authenticated === false ? '需要授权' : '待检测';
+    $('download-auth-state').className = authenticated === true ? 'online' : authenticated === false ? 'offline' : '';
     $('last-updated').textContent = `最近同步 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
   }
 
@@ -1151,6 +1155,79 @@
     finally { state.passwordRetrySubmitting = false; state.pendingActions.delete(jobId); $('archive-retry-password').disabled = false; setBusy($('archive-retry-submit'), false); renderJobs(); }
   }
 
+  function resetCloudAccounts(clear = false) {
+    state.cloudSeq += 1;
+    clearTimeout(state.cloudTimer); state.cloudTimer = null;
+    state.cloudRequest = null; state.cloudLoading = false;
+    if (clear) { state.cloudAccount = null; state.cloudError = ''; state.cloudStale = false; }
+    renderCloudAccounts();
+  }
+  function scheduleCloudCheck() {
+    clearTimeout(state.cloudTimer); state.cloudTimer = null;
+    if (state.authenticated && state.page === 'cloud') state.cloudTimer = setTimeout(() => loadCloudAccounts(), 60000);
+  }
+  async function loadCloudAccounts(force = false) {
+    if (!state.authenticated || state.page !== 'cloud') return;
+    if (state.cloudRequest) return state.cloudRequest;
+    clearTimeout(state.cloudTimer); state.cloudTimer = null;
+    const sequence = ++state.cloudSeq, session = state.sessionSeq, token = state.token;
+    const current = () => state.authenticated && state.page === 'cloud' && state.sessionSeq === session && state.token === token && state.cloudSeq === sequence;
+    state.cloudLoading = true; renderCloudAccounts();
+    const request = (async () => {
+      try {
+        const data = await api(force ? '/api/cloud/baidu/check' : '/api/cloud/accounts', { ...(force ? { method: 'POST', body: {} } : {}), timeout: 35000, lockOnUnauthorized: false });
+        if (!current()) return;
+        const account = force ? data : Array.isArray(data?.items) ? data.items.find((item) => item?.id === 'baidu') : null;
+        if (!account || account.id !== 'baidu' || !['valid', 'expired', 'not_authorized', 'unknown', 'not_checked'].includes(account.auth_state)) throw new Error('Invalid account response');
+        if (account.auth_state === 'unknown' && account.error && state.cloudAccount?.username && !account.username) {
+          // Keep a recognizable last account, clearly marked as stale below.
+          state.cloudError = '本次检测未能确认授权状态，请稍后重试。';
+          state.cloudStale = true;
+        } else {
+          state.cloudAccount = account;
+          state.cloudStale = false;
+          state.cloudError = account.error ? '本次检测未能完成，授权与连接结果请分别查看。' : '';
+        }
+      } catch (error) {
+        if (!current()) return;
+        if (error.httpStatus === 401) { lockApp('访问密钥已失效，请重新输入。'); return; }
+        state.cloudError = error.httpStatus === 403 ? '无权读取网盘账号，请检查商店访问权限后重试。' : '检测失败，暂时无法确认网盘状态，请稍后重试。';
+        state.cloudStale = true;
+      } finally {
+        if (current()) { state.cloudLoading = false; renderCloudAccounts(); scheduleCloudCheck(); }
+      }
+    })();
+    state.cloudRequest = request;
+    try { await request; } finally { if (state.cloudRequest === request) state.cloudRequest = null; }
+  }
+  function renderCloudAccounts() {
+    const account = state.cloudAccount;
+    const labels = { valid: '授权有效', expired: '授权已过期', not_authorized: '尚未授权', unknown: '授权状态待确认', not_checked: '尚未检测' };
+    const auth = state.cloudStale ? 'unknown' : account?.auth_state || 'not_checked';
+    setPill('cloud-auth-state', state.cloudLoading ? '正在检测…' : labels[auth], state.cloudLoading ? '' : auth === 'valid' ? 'good' : auth === 'expired' ? 'bad' : ['unknown', 'not_authorized'].includes(auth) ? 'warn' : '');
+    $('cloud-username').textContent = typeof account?.username === 'string' && account.username ? account.username : auth === 'not_authorized' ? '还没有已授权账号' : '暂未取得账号信息';
+    const descriptions = { valid: '当前下载任务使用此账号。', expired: '授权已过期，请在 NAS 上重新授权后再检测。', not_authorized: '请先在 NAS 上完成百度授权，再检测账号状态。', unknown: '当前授权状态尚未确认，请重新检测。', not_checked: '检测后显示当前下载使用的账号。' };
+    $('cloud-account-description').textContent = state.cloudStale && account ? '以下保留上次取得的账号信息，本次状态尚未确认。' : descriptions[auth];
+    $('cloud-expires-at').textContent = dateText(account?.expires_at);
+    $('cloud-token-remaining').textContent = typeof account?.token_expires_in === 'string' && account.token_expires_in ? `${account.token_expires_in}（检测时）` : '未提供';
+    $('cloud-checked-at').textContent = dateText(account?.checked_at);
+    const remoteLabels = { ok: '访问正常', failed: '访问检测失败', not_checked: '尚未检测' };
+    $('cloud-remote-state').textContent = state.cloudStale ? '本次结果待确认' : remoteLabels[account?.remote_state] || '尚未检测';
+    $('cloud-remote-state').className = !state.cloudStale && account?.remote_state === 'ok' ? 'online' : account?.remote_state === 'failed' ? 'offline' : '';
+    $('cloud-membership').textContent = typeof account?.membership?.label === 'string' && account.membership.label ? account.membership.label : '暂未识别';
+    $('cloud-membership-note').textContent = state.cloudStale && account ? '此处为上次检测信息，不代表当前权益状态。' : '此处为普通网盘会员识别结果，与 NAS 专属会员分开。';
+    const quota = account?.quota;
+    const validQuota = quota && ['total_bytes', 'used_bytes', 'free_bytes'].every((key) => Number.isSafeInteger(quota[key]) && quota[key] >= 0) && quota.free_bytes <= quota.total_bytes;
+    $('cloud-quota').hidden = !validQuota;
+    if (validQuota) {
+      $('cloud-used-space').textContent = bytes(quota.used_bytes); $('cloud-total-space').textContent = bytes(quota.total_bytes); $('cloud-free-space').textContent = bytes(quota.free_bytes);
+      $('cloud-quota-progress').value = quota.total_bytes > 0 ? Math.min(100, quota.used_bytes * 100 / quota.total_bytes) : 0;
+    }
+    $('cloud-check-note').textContent = state.cloudLoading ? '正在检查凭据和网盘服务连接，不影响下载队列。' : '本页停留时每分钟检查一次，也可立即检测。';
+    showError('cloud-page-error', state.cloudError);
+    setBusy($('cloud-check-button'), state.cloudLoading, '正在检测…');
+  }
+
   async function loadSettings() {
     const settings = await api('/api/settings');
     if (!state.authenticated) return;
@@ -1930,6 +2007,7 @@
     $('download-install-button').addEventListener('click', () => createJob('download_install'));
     $('selection-clear-button').addEventListener('click', () => { if (state.submittingJob) return; shareSelections().clear(); updateSelection(); showError('job-submit-error', ''); });
     $('settings-form').addEventListener('submit', saveSettings);
+    $('cloud-check-button').addEventListener('click', () => loadCloudAccounts(true));
     $('console-refresh-button').addEventListener('click', loadConsole);
     $('installed-search').addEventListener('input', (event) => { state.installedQuery = event.target.value; renderInstalled(); });
     $('app-details-dialog').addEventListener('close', () => { state.appDetailSeq += 1; state.appDetail = null; });

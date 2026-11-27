@@ -37,7 +37,8 @@
         <button class="nav-item" data-page="jobs"><span data-icon="download"></span><span>下载任务</span><span id="nav-jobs-count" class="nav-count" hidden>0</span><span class="nav-index">03</span></button>
         <button class="nav-item" data-page="sources"><span data-icon="globe"></span><span>资源站</span><span class="nav-index">04</span></button>
         <button class="nav-item" data-page="storage"><span data-icon="storage"></span><span>存储管理</span><span class="nav-index">05</span></button>
-        <button class="nav-item" data-page="settings"><span data-icon="settings"></span><span>商店设置</span><span class="nav-index">06</span></button>
+        <button class="nav-item" data-page="cloud"><span data-icon="cloud"></span><span>网盘管理</span><span class="nav-index">06</span></button>
+        <button class="nav-item" data-page="settings"><span data-icon="settings"></span><span>商店设置</span><span class="nav-index">07</span></button>
       </nav>
       <div class="sidebar-console"><div class="sidebar-console-top"><span data-icon="console"></span><span>PLAYSTATION 5</span></div><strong id="sidebar-console-state">正在连接主机</strong><span id="sidebar-console-address" class="mono">—</span><div class="console-line"><span id="sidebar-console-dot" class="status-dot"></span><span id="sidebar-console-detail">等待状态更新</span></div></div>
       <div class="sidebar-bottom"><span class="local-tag"><span class="status-dot good"></span>LOCAL FIRST</span><button id="logout-button" class="logout-button" title="退出商店" aria-label="退出商店"><span data-icon="logout"></span></button></div>
@@ -93,6 +94,22 @@
           <p id="storage-footnote" class="storage-footnote">不会自动删除正在使用的文件。清理操作以预览结果为准。</p>
         </section>
 
+        <section id="page-cloud" class="page" aria-labelledby="cloud-heading" hidden>
+          <div class="page-heading"><div><p class="eyebrow">YOUR CLOUD CONNECTION</p><h1 id="cloud-heading">网盘管理<span class="heading-dot">.</span></h1><p class="page-description">查看下载使用的账号、授权有效期和网盘连接状态。</p></div><button id="cloud-check-button" type="button" class="button primary"><span data-icon="refresh"></span>立即检测</button></div>
+          <div id="cloud-page-error" class="notice error-notice" role="alert" hidden></div>
+          <div class="cloud-layout">
+            <article class="cloud-account-card" aria-labelledby="cloud-provider-name">
+              <div class="cloud-account-header"><span class="cloud-provider-icon" data-icon="cloud"></span><div><p class="eyebrow">CONNECTED ACCOUNT</p><h2 id="cloud-provider-name">百度网盘</h2></div><span id="cloud-auth-state" class="connection-pill" role="status"><span class="status-dot"></span><span>尚未检测</span></span></div>
+              <div class="cloud-account-identity"><span>当前账号</span><h3 id="cloud-username">暂未取得账号信息</h3><p id="cloud-account-description">当前下载任务使用此账号。</p></div>
+              <dl class="cloud-info-grid"><div><dt>访问授权到期时间</dt><dd id="cloud-expires-at" class="mono">—</dd></div><div><dt>授权剩余时间</dt><dd id="cloud-token-remaining">未提供</dd></div><div><dt>网盘服务连接</dt><dd id="cloud-remote-state">尚未检测</dd></div><div><dt>最近检测时间</dt><dd id="cloud-checked-at" class="mono">—</dd></div></dl>
+              <p class="cloud-token-note"><span data-icon="info"></span><span>这里是访问授权的有效期，不是会员到期时间。授权刷新由百度 CLI 管理；网络检测失败不代表授权已过期。</span></p>
+              <div id="cloud-quota" class="cloud-quota" hidden><div><span>网盘已用空间</span><strong><span id="cloud-used-space">—</span><small> / <span id="cloud-total-space">—</span></small></strong></div><progress id="cloud-quota-progress" max="100" value="0" aria-label="百度网盘空间使用率"></progress><p>可用空间 <span id="cloud-free-space">—</span></p></div>
+            </article>
+            <aside class="cloud-membership-card"><span class="eyebrow">MEMBERSHIP STATUS</span><h2>会员与下载通道</h2><div class="cloud-membership-status"><span>普通网盘会员</span><strong id="cloud-membership">暂未识别</strong><p id="cloud-membership-note">此处为普通网盘会员识别结果，与 NAS 专属会员分开。</p></div><div class="cloud-nas-note"><span data-icon="info"></span><div><h3>NAS 会员尚未接入</h3><p>当前下载通道未接入百度 NAS 会员专用 SDK，无法检测或确认该权益。普通 VIP／SVIP 识别成功，也不代表 NAS 专属会员权益可用。</p></div></div><p class="cloud-membership-foot">实际下载速度由当前下载通道和百度服务端决定，不保证与电脑客户端一致。</p></aside>
+          </div>
+          <p id="cloud-check-note" class="cloud-check-note" role="status">本页停留时每分钟检查一次，也可立即检测。</p>
+        </section>
+
         <section id="page-settings" class="page" aria-labelledby="settings-heading" hidden>
           <div class="page-heading"><div><p class="eyebrow">MAKE IT YOURS</p><h1 id="settings-heading">商店设置<span class="heading-dot">.</span></h1><p class="page-description">让 NAS 和主机保持连接，按你的习惯管理下载文件。</p></div></div>
           <form id="settings-form" class="settings-layout">
@@ -100,7 +117,7 @@
               <section class="settings-card"><div class="settings-section-title"><span data-icon="storage"></span><div><h2>下载与保留</h2><p>下载文件保存在 NAS，安装成功后按保留时间清理。</p></div></div><div class="form-field"><label for="download-root">下载目录</label><input id="download-root" class="mono" type="text" readonly aria-describedby="download-root-hint"><p id="download-root-hint" class="field-hint">挂载根由 Dockge 部署配置固定，可映射 NAS 本地目录。使用 SMB / NFS 时，先在 NAS 挂载，再映射给商店容器。</p></div><div class="form-field"><label for="download-subdir">新任务的缓存子目录</label><input id="download-subdir" name="download_subdir" type="text" maxlength="240" placeholder="留空使用下载根目录" autocomplete="off"><p class="field-hint">使用相对目录，例如 games/ps5。只影响新任务，已有缓存不会移动。</p></div><label class="checkbox-label"><input id="auto-cleanup" name="auto_cleanup" type="checkbox" checked><span>自动清理成功安装后到期的缓存</span></label><div class="form-field"><label for="retain-hours">成功安装后的保留时间</label><div class="input-suffix"><input id="retain-hours" name="retain_hours" type="number" min="-1" step="1" required value="24"><span>小时</span></div><div class="retention-presets" role="group" aria-label="快速选择保留时间"><button type="button" data-retention="0">立即清理</button><button type="button" data-retention="24">24 小时</button><button type="button" data-retention="168">7 天</button><button type="button" data-retention="-1">永久保留</button></div><p class="field-hint">24 为默认值，0 表示安装成功后清理，−1 表示永久保留。仅下载的文件不因这项设置自动删除。</p></div></section>
               <section class="settings-card"><div class="settings-section-title"><span data-icon="folder"></span><div><h2>PS5 文件清理范围</h2><p>指定用于临时缓存的主机目录。</p></div></div><div class="form-field"><label for="console-cleanup-roots">允许清理的专用目录</label><textarea id="console-cleanup-roots" name="console_cleanup_roots" class="mono" rows="3" maxlength="4000" placeholder="/data/ps5-store" aria-describedby="console-cleanup-hint"></textarea><p id="console-cleanup-hint" class="field-hint">每行一个绝对路径，只允许 /data 或主机挂载卷下的专用子目录。游戏、系统、数据库和 ps5upload 工作目录受保护。仅清理普通文件或空目录，不递归删除；保存更改后旧的清理预览失效。</p></div></section>
               <div class="settings-actions"><p id="settings-feedback" role="status"></p><button id="save-settings-button" type="submit" class="button primary">保存设置<span data-icon="arrow-right"></span></button></div></div>
-            <aside class="settings-aside"><div class="system-card"><span class="eyebrow">SYSTEM STATUS</span><h2>运行状态</h2><dl><div><dt>PS5 引擎</dt><dd id="engine-state">—</dd></div><div><dt>引擎版本</dt><dd id="engine-version" class="mono">—</dd></div><div><dt>百度网盘</dt><dd id="download-auth-state">—</dd></div><div><dt>NAS 可用空间</dt><dd id="settings-free-space" class="mono">—</dd></div></dl><div class="system-card-foot"><span data-icon="lock"></span><p>访问密钥仅保留在当前浏览器会话中。</p></div></div><div class="settings-tip"><span data-icon="info"></span><h3>主机离线也可以下载</h3><p>文件会先下载到 NAS。需要安装时，任务等待主机重新上线。</p></div></aside>
+            <aside class="settings-aside"><div class="system-card"><span class="eyebrow">SYSTEM STATUS</span><h2>运行状态</h2><dl><div><dt>PS5 引擎</dt><dd id="engine-state">—</dd></div><div><dt>引擎版本</dt><dd id="engine-version" class="mono">—</dd></div><div><dt>百度网盘</dt><dd><span id="download-auth-state">—</span> <button type="button" class="text-button" data-page="cloud">查看账号</button></dd></div><div><dt>NAS 可用空间</dt><dd id="settings-free-space" class="mono">—</dd></div></dl><div class="system-card-foot"><span data-icon="lock"></span><p>访问密钥仅保留在当前浏览器会话中。</p></div></div><div class="settings-tip"><span data-icon="info"></span><h3>主机离线也可以下载</h3><p>文件会先下载到 NAS。需要安装时，任务等待主机重新上线。</p></div></aside>
           </form>
         </section>
       </main>

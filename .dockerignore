@@ -6,6 +6,7 @@
 !cache_manager.py
 !resource_sources.py
 !console_manager.py
+!cloud_accounts.py
 !site_2468c_adapter.py
 !source_discovery.py
 !resource_search.py

@@ -17,6 +17,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check JavaScript syntax
         run: node --check web/app.js
+      - name: Check cloud account page behavior
+        run: node tests/cloud_accounts_ui.cjs
       - name: Prepare and verify pinned build inputs
         run: python3 scripts/prepare_build.py
       - name: Validate Compose configuration

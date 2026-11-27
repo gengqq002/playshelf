@@ -104,6 +104,8 @@ docker compose exec store bdpan whoami --json --no-check-update \
 
 以 `authenticated` 和 `has_valid_token` 同为 `true` 为准；`whoami` 本身不领取待授权凭据。网络异常时保留配置，稍后重试，不自动注销。`/tmp` 中脚本随容器重建消失，需要重新授权时再次复制即可；授权状态保存在持久化的 `/bdpan-config`。
 
+授权完成后可进入商店侧栏“网盘管理”，查看当前账号并点击“立即检测”。页面分别显示访问令牌状态和服务端访问结果；令牌到期时间不是会员到期时间，NAS 专属会员也不能仅由普通 SVIP 字段确认。
+
 完整行为以 [百度官方认证指南](https://github.com/baidu-netdisk/bdpan-storage/blob/baidu-drive/v1.7.8/skills/baidu-drive/reference/authentication.md) 为准。商店使用官方 CLI 的下载能力，不承诺会员速度与百度桌面客户端相同。
 
 ## 6. PS5 Helper 与首次配对
