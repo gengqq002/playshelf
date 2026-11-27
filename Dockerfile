@@ -1,9 +1,8 @@
-FROM ubuntu:24.04 AS runtime
+FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS runtime
 ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-COPY --chmod=0644 build/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-RUN sed -i 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g; s|http://security.ubuntu.com|https://security.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources \
-    && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 -o APT::Update::Error-Mode=any update \
+RUN apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o APT::Update::Error-Mode=any update \
     && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 install -y --no-install-recommends python3 ca-certificates libgcc-s1 libstdc++6 \
+    && sed -i 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g; s|http://security.ubuntu.com|https://security.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources \
     && rm -rf /var/lib/apt/lists/*
 COPY build/ps5upload-engine /usr/local/bin/ps5upload-engine
 COPY build/bdpan-installer-linux-amd64 /tmp/bdpan-installer
@@ -13,7 +12,8 @@ RUN echo '7e12197f57f56ddeec8de8123774116a053500cd1249602ef2263a9935e77aab  /usr
     && echo '08e6cd9f3017ce55b6d864ab304aba9d054b6a2af9d421a648e4d13ac62b0572  /opt/fnos-cli/fnos-cli' | sha256sum -c - \
     && chmod 755 /usr/local/bin/ps5upload-engine /tmp/bdpan-installer /opt/fnos-cli/fnos-cli \
     && /tmp/bdpan-installer --yes --keep --dir /opt/bdpan --version 3.9.0 \
-    && rm /tmp/bdpan-installer
+    && rm /tmp/bdpan-installer \
+    && rm -rf /root/.local/bdpan /tmp/bdpan-installer-*
 ENV PATH="/opt/fnos-cli:/opt/bdpan:${PATH}"
 RUN echo "657392621152ba79a4caf6942eaf3b26ec56b25b03d39456ae227fc680434742  $(command -v bdpan)" | sha256sum -c - \
     && bdpan version --no-check-update && ldd /usr/local/bin/ps5upload-engine
@@ -37,7 +37,12 @@ RUN echo '0b58a64e71ebdf53751cd954cad1cc552c6a11ef51336bee6acafbdc54c28c1f  /usr
     && /usr/local/bin/7zz i > /tmp/7zip-formats.txt \
     && grep -q Rar /tmp/7zip-formats.txt
 COPY server.py run.py cache_manager.py resource_sources.py console_manager.py cloud_accounts.py fnos_download.py fnos_store.py site_2468c_adapter.py source_discovery.py resource_search.py archive_support.py archive_jobs.py catalog_view.py /app/
-COPY cloud_control.py cloud_settings.py cloud_authorization.py /app/
+COPY cloud_control.py cloud_settings.py cloud_authorization.py console_connection.py /app/
 COPY web /app/web
+COPY dist/source.tar.gz /usr/local/share/playshelf/source.tar.gz
+COPY dist/deploy.tar.gz dist/SHA256SUMS /opt/playshelf-deploy/
+LABEL org.opencontainers.image.title="PlayShelf" \
+      org.opencontainers.image.description="Self-hosted NAS game library and PS5Upload installation manager" \
+      org.opencontainers.image.source="https://github.com/gengqq002/playshelf"
 EXPOSE 7080 19113
 CMD ["python3", "/app/run.py"]

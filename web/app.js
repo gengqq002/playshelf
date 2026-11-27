@@ -60,12 +60,13 @@
     cloudAuth: null, cloudAuthChannel: null, cloudAuthSeq: 0, cloudAuthBusy: false, cloudAuthTimer: null, cloudAuthError: '',
     share: null, browseSeq: 0, submittingJob: false, packageChoice: null, packageSubmitting: false, passwordRetryJob: null, passwordRetrySubmitting: false,
     consoleData: null, installed: [], installedAddress: '', installedQuery: '', consoleLoaded: false, consoleLoading: false,
+    consoleConnection: null, consoleConnectionSeq: 0, consoleConnectionBusy: false, consoleConnectionError: '', consoleConnectionSaved: false,
     sources: [], sourcesLoaded: false, sourceLoading: false, editingSource: null, pendingSources: new Set(), sourceRuns: new Map(), sourcePollTick: 0,
     sourceHistory: new Map(), sourceHistoryOpen: new Set(), sourceHistoryLoading: new Set(), sourceHistoryErrors: new Map(), sourceCatalogDirty: false,
     remoteSearch: null, remotePage: 1, remoteSubmitting: false, remotePollBusy: false, remoteSearchSeq: 0, remoteSelectedSources: null, pendingImports: new Set(),
     storageTab: 'nas', storageData: null, storagePath: '', storageLoading: false, storageSelected: new Map(), storageLoaded: false,
     storagePaths: { nas: '', ps5: '/data' }, storageSeq: 0, appDetailSeq: 0, appDetail: null,
-    confirmation: null, confirming: false,
+    confirmation: null, confirming: false, retentionPreviewBusy: false, retentionPreviewSeq: 0,
   };
   const busyContents = new WeakMap();
   const consoleCovers = { epoch: 0, cache: new Map(), targets: new Map(), queue: [], active: 0 };
@@ -219,6 +220,8 @@
     state.consoleData = null; state.installed = []; state.sources = []; state.storageData = null;
     state.installedAddress = '';
     resetCloudAccounts(true);
+    resetConsoleConnection();
+    state.retentionPreviewSeq += 1; state.retentionPreviewBusy = false; setBusy($('retention-preview-button'), false);
     state.settingsSeq += 1; state.settings = null; setBusy($('save-settings-button'), false);
     resetConsoleCovers();
     state.catalog = []; state.games = []; state.catalogCounts = {}; state.variantGame = null;
@@ -266,6 +269,8 @@
   function showPage(page, updateHistory = true) {
     if (!Object.keys(PAGES).includes(page)) page = 'library';
     if (state.page === 'cloud' && page !== 'cloud') resetCloudAccounts();
+    if (state.page !== page && $('console-connection-dialog').open) $('console-connection-dialog').close();
+    if (state.page === 'settings' && page !== 'settings') { state.retentionPreviewSeq += 1; state.retentionPreviewBusy = false; setBusy($('retention-preview-button'), false); }
     state.page = page;
     for (const name of Object.keys(PAGES)) $(`page-${name}`).hidden = name !== page;
     document.querySelectorAll('.nav-item').forEach((node) => {
@@ -368,6 +373,119 @@
     $('download-auth-state').textContent = authenticated === true ? '已授权' : authenticated === false ? '需要授权' : '待检测';
     $('download-auth-state').className = authenticated === true ? 'online' : authenticated === false ? 'offline' : '';
     $('last-updated').textContent = `最近同步 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
+  }
+
+  function resetConsoleConnection() {
+    state.consoleConnectionSeq += 1;
+    state.consoleConnection = null; state.consoleConnectionBusy = false;
+    state.consoleConnectionError = ''; state.consoleConnectionSaved = false;
+    $('console-connection-code').value = '';
+  }
+  function openConsoleConnection() {
+    if (!state.authenticated) return;
+    resetConsoleConnection();
+    $('console-connection-address').value = state.settings?.ps5_addr || state.status?.console?.address || '';
+    $('console-connection-dialog').showModal();
+    renderConsoleConnection(); $('console-connection-address').focus();
+  }
+  function consoleConnectionAddress() { return $('console-connection-address').value.trim(); }
+  function connectionMatchesAddress(result = state.consoleConnection) {
+    return result && typeof result.address === 'string' && result.address === consoleConnectionAddress();
+  }
+  function connectionIsReady() {
+    return connectionMatchesAddress() && state.consoleConnection.readiness?.ready === true;
+  }
+  function renderConsoleConnection() {
+    const current = connectionMatchesAddress() ? state.consoleConnection : null;
+    const busy = state.consoleConnectionBusy;
+    const error = state.consoleConnectionError;
+    const ready = connectionIsReady() && !busy && !error;
+    const paired = current?.pairing?.state;
+    const codeNeeded = ['code', 'wrong_code'].includes(paired);
+    const steps = $('console-connection-steps'); steps.replaceChildren();
+    function step(title, label, value, detail = '') {
+      const row = el('li', `connection-step ${value === true ? 'passed' : value === false ? 'pending' : 'unchecked'}`);
+      const mark = el('span', 'connection-step-mark'); mark.append(icon(value === true ? 'check' : value === false ? 'warning' : 'clock'));
+      const text = el('div'); text.append(el('strong', '', title), el('span', '', label));
+      if (detail) text.append(el('small', '', detail));
+      row.append(mark, text); steps.append(row);
+    }
+    step('NAS 安装引擎', current ? current.engine?.online === true ? '运行正常' : '尚未连接' : '待检测', current?.engine?.online, current?.engine?.version || '');
+    const tcp = current?.tcp?.helper;
+    step('局域网连接', tcp === true ? 'Helper 端口 9120 可达' : tcp === false ? 'Helper 端口 9120 未连接' : '待检测', tcp,
+      current?.tcp?.loader === true ? 'ELF 加载器端口 9021 可达' : current?.tcp?.loader === false ? 'ELF 加载器端口 9021 未连接' : '');
+    const helper = current?.helper?.responding;
+    step('PS5 Helper', helper === true ? 'Helper 已响应' : helper === false ? '未收到 Helper 协议响应' : '待检测', helper, current?.helper?.console_name || '');
+    const pairingLabels = { none: '配对状态待确认', code: '等待屏幕配对码', wrong_code: '配对码错误，请输入新码', accepted: '已配对', closed: '主机暂未允许新设备', blocked: '主机拒绝此设备', wrong_console: '此地址的主机身份与记录不一致' };
+    step('设备配对', current ? pairingLabels[paired] || '状态待确认' : '待检测', paired === 'accepted' ? true : current ? false : null);
+    step('安装就绪', ready ? '主机已就绪' : busy ? '检测中' : current ? '尚未就绪' : '待检测', ready ? true : current ? false : null);
+    $('console-connection-address').disabled = busy;
+    $('console-connection-check').disabled = busy;
+    $('console-connection-check').textContent = busy ? '正在处理…' : current ? '重新检测连接' : '检测连接';
+    $('console-connection-save').disabled = !ready || state.consoleConnectionSaved;
+    const mayPair = current?.engine?.online === true && helper === true && !ready && !codeNeeded && paired !== 'wrong_console' && paired !== 'accepted';
+    $('console-connection-pair').hidden = !mayPair;
+    $('console-connection-pair').disabled = busy || !!error;
+    $('console-connection-cancel').hidden = !codeNeeded;
+    $('console-connection-cancel').disabled = busy;
+    $('console-connection-code-form').hidden = !codeNeeded;
+    $('console-connection-code').disabled = busy;
+    $('console-connection-confirm').disabled = busy || !codeNeeded || !/^[0-9]{6}$/.test($('console-connection-code').value);
+    showError('console-connection-error', error);
+    let result = '填写 PS5 地址后开始检测。';
+    let guidance = '关闭向导不会撤销已完成的配对。';
+    if (busy) result = '正在由 NAS 检测或连接这台 PS5，请稍候。';
+    else if (error) { result = '本次操作未完成，请重新检测。'; guidance = '上一次检测结果不作为当前就绪证明。'; }
+    else if (ready) { result = state.consoleConnectionSaved ? '主机已就绪，已保存为商店安装目标。' : '主机已就绪，可以保存为商店安装目标。'; guidance = '安装时主机仍需保持开机；保存会再次检查就绪状态。'; }
+    else if (current?.engine?.online !== true && current) { result = 'NAS 安装引擎未连接。'; guidance = '请在 Dockge 检查商店容器与内置 PS5Upload 引擎状态。此结果不能说明 PS5 是否在线。'; }
+    else if (current && helper !== true) { result = tcp === true ? '端口可达，但尚未确认 Helper 正常响应。' : '暂时无法连接 PS5 Helper。'; guidance = '核对 PS5 IP、主机开机状态与局域网连接。若尚未加载 Helper，请按上方首次使用步骤完成；加载后重新检测。'; }
+    else if (paired === 'wrong_console') { result = '主机身份与已保存的配对记录不一致。'; guidance = '请核对 IP 是否分配给了另一台主机，并使用原先信任的 PS5Upload 客户端检查。向导不会删除或覆盖身份记录。'; }
+    else if (paired === 'blocked' || paired === 'closed') { result = paired === 'blocked' ? 'Helper 已响应，但主机拒绝此设备。' : 'Helper 已响应，主机尚未开放配对。'; guidance = '在已配对的 PS5Upload 客户端或主机端页面允许新设备；必要时解除对此设备的阻止，然后再发起配对。不要重置现有身份。'; }
+    else if (codeNeeded) { result = paired === 'wrong_code' ? '配对码不正确，请查看主机屏幕上的新码。' : '请查看 PS5 屏幕并输入六位配对码。'; guidance = '如主机提示允许新设备，请在主机或已信任客户端确认。配对后仍需通过安装就绪检测。'; }
+    else if (paired === 'accepted') { result = '配对已完成，主机尚未就绪。'; guidance = current?.readiness?.detail || '请等待主机完成启动或当前操作，再重新检测。配对成功不会直接记为可安装。'; }
+    else if (current) { result = 'Helper 已响应，可以发起连接与配对。'; guidance = '点击“发起配对”以连接，已有配对会直接复用。按主机提示允许 NAS 连接；若显示六位码，再输入确认。'; }
+    $('console-connection-result').textContent = result;
+    $('console-connection-result').className = `notice connection-result${ready ? ' connection-ready' : ''}`;
+    $('console-connection-guidance').textContent = guidance;
+    $('console-connection-saved').textContent = state.consoleConnectionSaved ? `安装目标：${current?.saved_address || current?.address || ''}` : '';
+  }
+  async function consoleConnectionAction(action, code) {
+    if (!state.authenticated || !$('console-connection-dialog').open || state.consoleConnectionBusy) return;
+    const address = consoleConnectionAddress();
+    if (!address || /[\s/\\?#@]/.test(address)) { state.consoleConnectionError = '请填写 PS5 的局域网 IP 地址，不要填写网页链接。'; renderConsoleConnection(); return; }
+    if (action === 'save' && (!connectionIsReady() || state.consoleConnectionError || state.consoleConnectionSaved)) return;
+    if (action === 'confirm' && (!['code', 'wrong_code'].includes(state.consoleConnection?.pairing?.state) || !/^[0-9]{6}$/.test(code || ''))) return;
+    const request = ++state.consoleConnectionSeq, session = state.sessionSeq;
+    const page = state.page;
+    const current = () => state.authenticated && state.sessionSeq === session && state.consoleConnectionSeq === request && state.page === page && $('console-connection-dialog').open && consoleConnectionAddress() === address;
+    state.consoleConnectionBusy = true; state.consoleConnectionError = ''; state.consoleConnectionSaved = false;
+    if (action === 'confirm') $('console-connection-code').value = '';
+    renderConsoleConnection();
+    try {
+      const result = await api(`/api/console/connection/${action}`, { method: 'POST', body: { address, ...(action === 'confirm' ? { code } : {}) }, timeout: 45000, lockOnUnauthorized: false });
+      if (!current()) return;
+      if (!result || result.address !== address) throw new Error('检测返回的主机地址不匹配，请重新检测。');
+      state.consoleConnection = result;
+      if (!['code', 'wrong_code'].includes(result.pairing?.state)) $('console-connection-code').value = '';
+      if (action === 'save') {
+        if (result.readiness?.ready !== true || result.saved_address !== address || result.saved !== true) throw new Error('主机尚未确认就绪或地址未保存，请重新检测。');
+        state.consoleConnectionSaved = true;
+        if (state.settings) state.settings.ps5_addr = address;
+        $('ps5-address').value = address;
+        state.consoleLoaded = false; state.storageLoaded = false;
+        state.consoleData = null; state.installed = []; state.installedAddress = ''; resetConsoleCovers();
+        $('device-console-address').textContent = address; $('device-console-detail').textContent = '安装目标已更新，刷新主机以读取游戏和存储信息。';
+        $('device-facts').replaceChildren(); $('console-volumes').replaceChildren(); $('installed-note').hidden = true;
+        $('installed-count').textContent = '需要刷新已保存主机的游戏条目';
+        empty($('installed-grid'), '主机连接已保存', '刷新主机以读取这台 PS5 的游戏和存储信息。', 'console', { text: '刷新主机', icon: 'refresh', run: loadConsole });
+      }
+    } catch (error) {
+      if (!current()) return;
+      if (error.httpStatus === 401) { lockApp('访问密钥已失效，请重新输入。'); return; }
+      state.consoleConnectionError = errorText(error);
+    } finally {
+      if (current()) { state.consoleConnectionBusy = false; renderConsoleConnection(); }
+    }
   }
 
   async function loadCatalog() {
@@ -1054,11 +1172,18 @@
       }
       if (retry) details.append(makeRetryNotice(job, retry));
       if (job.error && !retry?.active) details.append(el('p', 'job-error', typeof job.error === 'string' ? job.error : JSON.stringify(job.error)));
-      if (job.cleanup_error || job.cleaned_at || job.cleanup_at) {
-        const cleanup = el('p', `job-cleanup${job.cleanup_error ? ' error' : ''}`); let text;
-        if (job.cleanup_error) text = `文件清理未完成：${job.cleanup_error}`;
-        else if (job.cleaned_at) text = `NAS 安装包已清理 · ${dateText(job.cleaned_at, true)}`;
-        else text = `预计清理 NAS 安装包 · ${dateText(job.cleanup_at)}`;
+      if (job.cleanup_state || job.cleanup_error || job.cleaned_at || job.cleanup_at) {
+        const checking = job.cleanup_state === 'checking';
+        const cleaned = job.cleanup_state === 'cleaned' || !!job.cleaned_at;
+        const cleanup = el('p', `job-cleanup${!checking && !cleaned && job.cleanup_error ? ' error' : ''}`); let text;
+        if (checking) text = '正在核验并清理 NAS 缓存，较大文件需要一些时间';
+        else if (cleaned) text = `NAS 安装包已清理${job.cleaned_at ? ` · ${dateText(job.cleaned_at, true)}` : ''}`;
+        else if (job.cleanup_error) text = `文件清理未完成：${job.cleanup_error}`;
+        else {
+          const raw = typeof job.cleanup_at === 'number' && job.cleanup_at < 1e12 ? job.cleanup_at * 1000 : job.cleanup_at;
+          const due = job.cleanup_at && Number.isFinite(new Date(raw).getTime()) && new Date(raw).getTime() <= Date.now();
+          text = due ? `等待清理 NAS 安装包 · 计划时间 ${dateText(job.cleanup_at)}` : job.cleanup_at ? `预计清理 NAS 安装包 · ${dateText(job.cleanup_at)}` : '等待清理 NAS 安装包';
+        }
         cleanup.append(icon('clock'), el('span', '', text)); details.append(cleanup);
       }
       if (details.childElementCount) card.append(details);
@@ -2200,6 +2325,7 @@
   function openConfirmation({ title, intro, preview, submitLabel, execute, onSuccess, notice, errorInstruction }) {
     state.confirmation = { preview, execute, onSuccess, errorInstruction }; state.confirming = false;
     $('confirm-dialog-title').textContent = title; $('confirm-intro').textContent = intro; $('confirm-submit-button').textContent = submitLabel; $('confirm-submit-button').disabled = true;
+    $('confirm-ack-label').textContent = '我已核对上述对象，确认执行此操作';
     $('confirm-ack').checked = false; $('confirm-ack').disabled = false; showError('confirm-error', '');
     const rows = Array.isArray(preview.entries) ? preview.entries : Array.isArray(preview.items) ? preview.items : [];
     const panel = $('confirm-preview'); panel.replaceChildren();
@@ -2209,6 +2335,11 @@
       const size = entry.size ?? entry.package_bytes;
       if (size !== undefined) row.append(el('p', '', `${bytes(size)}${entry.file_count !== undefined ? ` · ${entry.file_count} 个文件` : ''}`));
       if (Array.isArray(entry.artifacts)) entry.artifacts.forEach((artifact) => { row.append(el('code', '', artifact.path || '路径未知')); if (artifact.size !== undefined) row.append(el('p', '', `${artifact.storage ? storageLabel(artifact.storage) : '游戏文件'} · ${bytes(artifact.size)}`)); });
+      if (Object.hasOwn(entry, 'new_cleanup_at')) {
+        row.append(el('p', '', `原策略：${retainText(entry.old_retain_hours)}；原清理时间：${entry.old_cleanup_at ? dateText(entry.old_cleanup_at) : '未安排'}`));
+        row.append(el('p', '', `新清理时间：${entry.new_cleanup_at ? dateText(entry.new_cleanup_at) : '不安排自动清理'}`));
+        if (entry.will_cleanup_now === true) row.append(el('p', '', '已到清理时间：确认后后台会校验并清理此任务缓存。'));
+      }
       panel.append(row);
     });
     else { const row = el('div', 'confirm-target'); row.append(el('strong', '', typeof preview.target === 'string' ? preview.target : preview.target?.title_name || preview.target?.title_id || preview.target?.path || '选中的项目')); panel.append(row); }
@@ -2226,6 +2357,30 @@
       openConfirmation({ title: '预览游戏卸载', intro: `即将卸载 ${app.title_name || app.title || app.title_id}。以下是主机返回的具体处理范围。`, preview, submitLabel: '确认卸载', execute: () => api('/api/console/execute', { method: 'POST', body: { confirmation_token: preview.confirmation_token }, timeout: 60000 }), onSuccess: async () => { $('app-details-dialog').close(); toast('卸载请求已执行，请核对主机最新状态'); await loadConsole(); } });
     } catch (error) { toast(errorText(error), true); }
     finally { setBusy(b, false); }
+  }
+  async function previewRetentionUpdate() {
+    if (!state.authenticated || state.page !== 'settings' || state.retentionPreviewBusy) return;
+    const session = state.sessionSeq, request = ++state.retentionPreviewSeq;
+    const current = () => state.authenticated && state.sessionSeq === session && state.retentionPreviewSeq === request && state.page === 'settings';
+    const control = $('retention-preview-button'); state.retentionPreviewBusy = true; setBusy(control, true, '生成保留策略预览…');
+    try {
+      const preview = await api('/api/cache/retention/preview', { method: 'POST', body: {}, lockOnUnauthorized: false });
+      if (!current()) return;
+      if (!preview.confirmation_token || !Array.isArray(preview.entries)) throw new Error('未收到有效的保留策略预览，请稍后重试。');
+      if (!preview.entries.length) { toast('没有可更新保留策略的已完成任务'); return; }
+      const skipped = Array.isArray(preview.skipped) ? preview.skipped : [];
+      const presented = { ...preview, entries: preview.entries.map((entry) => ({ ...entry, name: entry.title || entry.job_id, path: entry.job_id })), warnings: [preview.notice || '', '清理时间已到且自动清理启用时，确认后文件可能很快被删除。仅影响符合条件的已完成任务。', ...skipped.map((entry) => `跳过 ${entry.title || entry.job_id || '任务'}：${entry.reason || '不符合更新条件'}`)].filter(Boolean) };
+      openConfirmation({ title: '预览已完成任务的保留策略', intro: `使用已保存的设置：${retainText(preview.retain_hours)}；自动清理${preview.auto_cleanup === true ? '已启用' : '已关闭'}。请逐项核对清理时间。`, preview: presented, submitLabel: '确认更新保留策略', notice: '这次只调整预览中的任务，不会修改正在下载或安装的任务。', errorInstruction: '请重新生成预览后核对，不要重复提交旧的确认令牌。',
+        execute: async () => {
+          if (!state.authenticated || state.sessionSeq !== session) throw new Error('登录会话已变化，请重新预览。');
+          const result = await api('/api/cache/retention/apply', { method: 'POST', body: { confirmation_token: preview.confirmation_token } });
+          if (!Number.isInteger(result.applied_count) || result.applied_count < 0 || result.ok === false) throw new Error('服务未确认保留策略更新结果，请刷新后检查。');
+          return { ...result, ok: true };
+        }, onSuccess: async (result) => { toast(`已更新 ${result.applied_count} 项已完成任务的保留策略`); await loadJobs(); },
+      });
+      $('confirm-ack-label').textContent = '我已核对清理时间，确认将已保存的保留策略应用到这些任务';
+    } catch (error) { if (current()) { if (error.httpStatus === 401) lockApp('访问密钥已失效，请重新输入。'); else toast(errorText(error), true); } }
+    finally { if (state.sessionSeq === session && state.retentionPreviewSeq === request) { state.retentionPreviewBusy = false; setBusy(control, false); } }
   }
   async function previewStorageCleanup() {
     const entries = [...state.storageSelected.values()]; if (!entries.length || state.storageLoading) return;
@@ -2292,6 +2447,7 @@
     $('download-install-button').addEventListener('click', () => createJob('download_install'));
     $('selection-clear-button').addEventListener('click', () => { if (state.submittingJob) return; shareSelections().clear(); updateSelection(); showError('job-submit-error', ''); });
     $('settings-form').addEventListener('submit', saveSettings);
+    $('retention-preview-button').addEventListener('click', previewRetentionUpdate);
     $('cloud-check-button').addEventListener('click', () => loadCloudAccounts(true));
     $('cloud-channel-form').addEventListener('submit', saveCloudChannel);
     $('download-backend').addEventListener('change', () => { state.cloudChannelDirty = true; });
@@ -2309,6 +2465,16 @@
     $('cloud-auth-code-form').addEventListener('submit', submitCloudAuthCode);
     $('cloud-auth-dialog').addEventListener('close', () => { stopCloudAuthPolling(false); });
     $('console-refresh-button').addEventListener('click', loadConsole);
+    $('console-connect-button').addEventListener('click', openConsoleConnection);
+    $('settings-connect-button').addEventListener('click', openConsoleConnection);
+    $('console-connection-dialog').addEventListener('close', resetConsoleConnection);
+    $('console-connection-address').addEventListener('input', () => { resetConsoleConnection(); renderConsoleConnection(); });
+    $('console-connection-form').addEventListener('submit', (event) => { event.preventDefault(); consoleConnectionAction('check'); });
+    $('console-connection-pair').addEventListener('click', () => consoleConnectionAction('pair'));
+    $('console-connection-cancel').addEventListener('click', () => consoleConnectionAction('cancel'));
+    $('console-connection-save').addEventListener('click', () => consoleConnectionAction('save'));
+    $('console-connection-code').addEventListener('input', renderConsoleConnection);
+    $('console-connection-code-form').addEventListener('submit', (event) => { event.preventDefault(); consoleConnectionAction('confirm', $('console-connection-code').value); });
     $('installed-search').addEventListener('input', (event) => { state.installedQuery = event.target.value; renderInstalled(); });
     $('app-details-dialog').addEventListener('close', () => { state.appDetailSeq += 1; state.appDetail = null; });
     $('app-details-uninstall').addEventListener('click', previewUninstall);

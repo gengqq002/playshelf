@@ -96,8 +96,7 @@ def atomic_write(path, source, expected=None):
                 target.write(block)
         if expected:
             check(temporary, expected)
-        # These are public build inputs, not credentials. mkstemp starts at 0600;
-        # APT's unprivileged downloader must be able to read the CA bundle.
+        # These are pinned public build inputs, not credentials.
         temporary.chmod(0o644)
         temporary.replace(path)
     finally:
@@ -158,26 +157,13 @@ def prepare(build, context, verify_only):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent.parent / "build")
-    parser.add_argument("--ca-bundle", type=Path, help="Explicit trusted PEM CA bundle, also used for HTTPS downloads")
+    parser.add_argument("--ca-bundle", type=Path, help="Optional trusted PEM bundle for downloads only; never copied into the image")
     parser.add_argument("--verify-only", action="store_true", help="Validate prepared files without network or writes")
     args = parser.parse_args()
     build = args.output.resolve()
     context = ssl.create_default_context(cafile=str(args.ca_bundle) if args.ca_bundle else None)
-    if args.verify_only:
-        bundle = build / "ca-certificates.crt"
-        if bundle.is_symlink() or not bundle.is_file():
-            raise ValueError("Missing regular CA bundle")
-        if not ssl.create_default_context(cafile=str(bundle)).get_ca_certs():
-            raise ValueError("CA bundle contains no trusted CA certificates")
-    else:
+    if not args.verify_only:
         build.mkdir(parents=True, exist_ok=True)
-        certificates = context.get_ca_certs(binary_form=True)
-        if not certificates:
-            raise ValueError("No trusted CA certificates; provide --ca-bundle with a trusted PEM bundle")
-        # Trust anchors belong to the build host; they are not a pinned upstream artifact.
-        import io
-        pem = "".join(ssl.DER_cert_to_PEM_cert(cert) for cert in certificates).encode("ascii")
-        atomic_write(build / "ca-certificates.crt", io.BytesIO(pem))
     prepare(build, context, args.verify_only)
     print(f"Linux amd64 build inputs ready: {build}")
 

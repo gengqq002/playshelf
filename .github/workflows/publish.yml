@@ -1,0 +1,75 @@
+name: Publish clean Docker image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version tag (for example 0.1.0)
+        required: true
+        default: '0.1.0'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      VERSION: ${{ inputs.version }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/playshelf
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Audit source and repository history
+        run: python3 scripts/audit_release.py --history
+      - name: Test release privacy gate
+        run: python3 -m unittest discover -s tests -p test_release_audit.py -v
+      - name: Check front-end behavior
+        run: |
+          node --check web/app.js
+          node tests/cloud_accounts_ui.cjs
+          node tests/console_connection_ui.cjs
+      - name: Prepare clean build inputs and deployment bundle
+        run: |
+          python3 scripts/prepare_build.py
+          python3 scripts/make_release.py --version "$VERSION"
+      - name: Build from clean Ubuntu image
+        run: >-
+          docker build --pull -t "$IMAGE:$VERSION"
+          --label "org.opencontainers.image.version=$VERSION"
+          --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+      - name: Run isolated application tests
+        run: >-
+          docker run --rm --network none
+          -v "$PWD/tests:/app/tests:ro" -v "$PWD/scripts:/app/scripts:ro"
+          -e PYTHONPATH=/app:/opt/store-python
+          "$IMAGE:$VERSION" python3 -m unittest discover -s /app/tests -v
+      - name: Audit every image layer before publishing
+        run: |
+          docker save "$IMAGE:$VERSION" -o /tmp/playshelf-image.tar
+          python3 scripts/audit_release.py --image-only --image-tar /tmp/playshelf-image.tar
+      - name: Verify empty first-run configuration
+        run: >-
+          docker run --rm --network none --tmpfs /state --tmpfs /downloads --tmpfs /bdpan-config
+          -e STORE_DATA_DIR=/state -e STORE_DOWNLOAD_ROOT=/downloads -e BDPAN_CONFIG_DIR=/bdpan-config
+          -v "$PWD/scripts:/app/scripts:ro" "$IMAGE:$VERSION" python3 /app/scripts/check_clean_install.py
+      - name: Log into GHCR
+        env:
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$REGISTRY_PASSWORD" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Publish audited version
+        run: |
+          docker push "$IMAGE:$VERSION"
+          docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+      - name: Attach clean deployment files
+        uses: actions/upload-artifact@v4
+        with:
+          name: playshelf-${{ inputs.version }}-deployment
+          path: |
+            dist/source.tar.gz
+            dist/deploy.tar.gz
+            dist/SHA256SUMS

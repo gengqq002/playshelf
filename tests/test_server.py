@@ -153,7 +153,7 @@ class StoreCase(unittest.TestCase):
         (root / "downloads").mkdir()
         (root / "web").mkdir()
         (root / "web" / "index.html").write_text("<!doctype html><title>test</title>", encoding="utf-8")
-        self.config = server.Config(data_dir=root / "state", download_root=root / "downloads",
+        self.config = server.Config(ps5_addr="192.168.1.100", data_dir=root / "state", download_root=root / "downloads",
                                     web_dir=root / "web", cloud_timeout=0, poll_interval=0,
                                     console_timeout=0, install_timeout=0)
         self.baidu = FakeBaidu()

@@ -39,6 +39,7 @@ from resource_sources import ResourceSources, ResourceError
 from resource_search import ResourceSearch
 from source_discovery import DiscoveryError
 from console_manager import ConsoleManager, ConsoleError
+from console_connection import ConsoleConnection, ConsoleConnectionError
 from archive_jobs import ArchiveJobs
 from archive_support import ArchiveError, ArchiveCancelled
 from catalog_view import build_catalog_view
@@ -593,7 +594,7 @@ class Config:
     data_dir: Path = Path("/state")
     download_root: Path = Path("/downloads")
     web_dir: Path = Path(__file__).resolve().parent / "web"
-    ps5_addr: str = "192.168.1.100"
+    ps5_addr: str = ""
     host: str = "0.0.0.0"
     port: int = 7080
     engine_url: str = "http://127.0.0.1:19113"
@@ -609,7 +610,7 @@ class Config:
         return cls(data_dir=Path(os.environ.get("STORE_DATA_DIR", "/state")),
                    download_root=Path(os.environ.get("STORE_DOWNLOAD_ROOT", "/downloads")),
                    web_dir=Path(os.environ.get("STORE_WEB_DIR", str(Path(__file__).resolve().parent / "web"))),
-                   ps5_addr=os.environ.get("PS5_ADDR", "192.168.1.100"),
+                   ps5_addr=os.environ.get("PS5_ADDR", ""),
                    host=os.environ.get("STORE_BIND", "0.0.0.0"), port=int(os.environ.get("STORE_PORT", "7080")),
                    engine_url=os.environ.get("STORE_ENGINE_URL", "http://127.0.0.1:19113"),
                    bdpan_command=os.environ.get("BDPAN_BIN", "bdpan"))
@@ -692,7 +693,7 @@ class StoreApp:
             self.db.set_setting("storage_id", self.storage_id)
         self.check_storage()
         if self.db.setting("ps5_addr") is None:
-            self.db.set_setting("ps5_addr", valid_console_address(self.config.ps5_addr))
+            self.db.set_setting("ps5_addr", valid_console_address(self.config.ps5_addr) if self.config.ps5_addr else "")
         if self.db.setting("retain_hours") is None:
             self.db.set_setting("retain_hours", 24)
         self.baidu = baidu or BaiduClient(self.config.bdpan_command)
@@ -714,8 +715,14 @@ class StoreApp:
         self.wake = threading.Event()
         self.cancel_events = {}
         self.worker = None
+        self.cleanup_worker = None
+        self.cleanup_wake = threading.Event()
+        self.cleanup_jobs = set()
+        self.cleanup_interval = 30
+        self._cleanup_run_lock = threading.Lock()
         self.status_cache = (0, None)
         self.status_lock = threading.Lock()
+        self.connection = ConsoleConnection(self, valid_console_address, safe_error)
         self.cache = CacheManager(self)
         self.archives = ArchiveJobs(self, sys.modules[__name__])
         self.sources = ResourceSources(self.config.data_dir / "resources", catalog_upsert=self.upsert_resource)
@@ -975,9 +982,14 @@ class StoreApp:
                 break
         raise StoreError("在分享目录中未找到所选文件，请重新浏览", 409)
 
-    @staticmethod
-    def public_job(job):
+    def public_job(self, job):
         value = {key: job.get(key) for key in PUBLIC_JOB_FIELDS}
+        value["cleanup_state"] = ("cleaned" if job.get("cleaned_at") else
+            "checking" if job["id"] in self.cleanup_jobs else
+            "pending" if job.get("phase") == "completed" and job.get("installation_verified") is True
+                and job.get("download_verified") is True and job.get("cleanup_at") is not None else None)
+        value["cleanup_detail"] = ("正在核验 NAS 缓存的所有权与完整性；核验完成后清理到期文件" if
+                                   value["cleanup_state"] == "checking" else None)
         value["download_backend"] = job.get("download_backend", "bdpan")
         value["can_cancel"] = (job["phase"] not in TERMINAL and job["phase"] not in {"installing", "cancelling"}
                                and not job.get("engine_job") and not job.get("install_attempted"))
@@ -1067,6 +1079,8 @@ class StoreApp:
     def _action(self, job_id, action, data=None):
         with self.control_lock:
             job = self.db.get_job(job_id)
+            if job_id in self.cleanup_jobs:
+                raise StoreError("任务缓存正在自动清理，请稍后刷新", 409)
             if action == "cancel":
                 if job["phase"] == "cancelling":
                     raise StoreError("正在确认飞牛下载停止，请等待", 409)
@@ -1127,11 +1141,14 @@ class StoreApp:
         try:
             version = self.engine.version()
             result["engine"] = {"version": version.get("version"), "online": True}
-            ready = self.engine.readiness(address)
-            result["console"]["ready"] = ready.get("ready") is True
-            result["console"]["detail"] = safe_error(ready.get("detail") or ready.get("reason") or ("安装服务已就绪" if result["console"]["ready"] else "等待 PS5 安装服务"))
-            volumes = self.engine.volumes(address)
-            result["console"]["volumes"] = volumes.get("volumes", [])
+            if address:
+                ready = self.engine.readiness(address)
+                result["console"]["ready"] = ready.get("ready") is True
+                result["console"]["detail"] = safe_error(ready.get("detail") or ready.get("reason") or ("安装服务已就绪" if result["console"]["ready"] else "等待 PS5 安装服务"))
+                volumes = self.engine.volumes(address)
+                result["console"]["volumes"] = volumes.get("volumes", [])
+            else:
+                result["console"]["detail"] = "尚未配置主机，请到主机游戏页面连接 PS5"
         except StoreError as exc:
             result["console"]["detail"] = safe_error(exc)
         try:
@@ -1144,6 +1161,9 @@ class StoreApp:
     def start(self):
         self.sources.start()
         self.resource_search.start()
+        if not self.cleanup_worker or not self.cleanup_worker.is_alive():
+            self.cleanup_worker = threading.Thread(target=self._cleanup_worker, name="store-cleanup", daemon=True)
+            self.cleanup_worker.start()
         if self.worker and self.worker.is_alive():
             return
         self.worker = threading.Thread(target=self._worker, name="store-worker", daemon=True)
@@ -1157,10 +1177,13 @@ class StoreApp:
                 if job["phase"] in RUNNING and job["phase"] != "installing":
                     self.cancel_events.setdefault(job["id"], threading.Event()).set()
         self.wake.set()
+        self.cleanup_wake.set()
         self.resource_search.close()
         self.sources.close()
         if self.worker:
             self.worker.join(timeout=8)
+        if self.cleanup_worker:
+            self.cleanup_worker.join(timeout=8)
 
     def _checkpoint(self, job_id):
         if self.stop_event.is_set():
@@ -1253,13 +1276,20 @@ class StoreApp:
                     break
                 self.run_job(queued[-1]["id"])
             else:
-                self.cleanup_once()
                 self.wake.wait(2)
                 self.wake.clear()
 
+    def _cleanup_worker(self):
+        # Installation and downloads can occupy the job worker for hours.
+        # Retention deadlines must not depend on that queue becoming idle.
+        while not self.stop_event.is_set():
+            self.cleanup_wake.clear()
+            self.cleanup_once()
+            self.cleanup_wake.wait(self.cleanup_interval)
+
     def run_job(self, job_id):
         with self.control_lock:
-            if self.stop_event.is_set():
+            if self.stop_event.is_set() or job_id in self.cleanup_jobs:
                 return
             self.active_jobs.add(job_id)
         self._hash_runs.job_id, self._hash_runs.proofs = job_id, {}
@@ -1301,6 +1331,12 @@ class StoreApp:
             self._hash_runs.job_id, self._hash_runs.proofs = None, {}
             with self.control_lock:
                 self.active_jobs.discard(job_id)
+            self.cleanup_wake.set()
+            # Keep immediate retention deterministic for direct run_job callers;
+            # the cleanup thread handles all other deadlines independently.
+            completed = self.db.get_job(job_id)
+            if completed.get("phase") == "completed" and completed.get("retain_hours") == 0:
+                self.cleanup_once()
 
     def _cancel_result(self, job_id):
         job = self.db.get_job(job_id)
@@ -1601,6 +1637,8 @@ class StoreApp:
         source_signature = file_signature(final)
         package = self._parsed_package(self.engine.parse(final), job["file"]["size"])
         address = job.get("console_address") or self.db.setting("ps5_addr")
+        if not address:
+            raise StoreError("请先在主机游戏页面连接并配对 PS5；已下载文件保留", 409)
         self.db.update(job_id, package=package, console_address=address)
         self._phase(job_id, "waiting_console")
         deadline = time.monotonic() + self.config.console_timeout
@@ -1635,8 +1673,11 @@ class StoreApp:
         if file_signature(final) != source_signature:
             raise StoreError("等待安装期间来源文件发生变化，未提交安装", 409)
         # Persist before the side effect; an uncertain POST never gets replayed.
-        self._phase(job_id, "installing", install_attempted=True,
-                    installation={"state": "installing", "verdict": None, "path": None})
+        with self.control_lock:
+            if self.connection.mutating:
+                raise StoreError("正在与 PS5 配对，请完成配对后重试安装；本地文件保留", 409)
+            self._phase(job_id, "installing", install_attempted=True,
+                        installation={"state": "installing", "verdict": None, "path": None})
         submitted = self.engine.install(address, final, package)
         if submitted.get("ok") is not True or not submitted.get("job"):
             raise StoreError("安装提交结果未知，不会自动重提", 502)
@@ -1776,33 +1817,103 @@ class StoreApp:
                                 ("；安装版本一致" if verification["version_verified"] else "；主机未返回版本，未进行版本比对"))
         self.db.update(job_id, phase="completed", percent=100, error=None, installation_verified=True,
                        installation=installation, install_verification=verification,
+                       completed_at=timestamp(),
                        cleanup_at=None if retain == -1 else time.time() + retain * 3600)
-        if retain == 0:
-            self.cleanup_once()
+        self.cleanup_wake.set()
+
+    def _cleanup_due(self, job, now):
+        deadline = job.get("cleanup_at")
+        return (job.get("phase") == "completed" and job.get("installation_verified") is True
+                and job.get("download_verified") is True and not job.get("cleaned_at")
+                and type(deadline) in (int, float) and 0 <= deadline <= now)
+
+    def _cleanup_guard(self, job, now):
+        if (self.stop_event.is_set() or not self.db.setting("auto_cleanup", True)
+                or job["id"] in self.active_jobs or not self._cleanup_due(job, now)):
+            return False
+        # A final local file is not proof that a remote downloader stopped.
+        # Never touch hidden fnOS staging or accept an unknown pause result.
+        states = job.get("fnos_downloads") or {}
+        if job.get("download_backend") == "fnos" and any(
+                state.get("submit_attempted") and state.get("pause_confirmed") is not True
+                and state.get("phase") != "handed_off" for state in states.values()):
+            raise StoreError("飞牛远端下载尚未确认停写，自动清理已保留缓存", 409)
+        paths = {job.get("local_path")}
+        paths.update(v.get("local_path") for v in job.get("archive_files", []) if isinstance(v, dict))
+        paths.discard(None)
+        for other in self.db.items("jobs"):
+            if other["id"] == job["id"] or other.get("cleaned_at"):
+                continue
+            references = {other.get("local_path")}
+            references.update(v.get("local_path") for v in other.get("archive_files", []) if isinstance(v, dict))
+            if paths.intersection(references):
+                raise StoreError("其他任务仍在使用本地文件，自动清理已保留缓存", 409)
+        return True
+
+    def _cleanup_file(self, path, verify):
+        """Build one owned, content-verified deletion item without a global lock."""
+        before = file_signature(path)
+        verify()
+        if file_signature(path) != before:
+            raise StoreError("清理校验期间文件发生变化，已停止", 409)
+        return {"path": path.relative_to(self.root).as_posix(), "is_dir": False, "size": before[2],
+                "identity": [*before[:4], stat.S_IFREG], "ctime_ns": before[4]}
 
     def cleanup_once(self, now=None):
-        if not self.db.setting("auto_cleanup", True):
+        if (self.stop_event.is_set() or not self.db.setting("auto_cleanup", True)
+                or not self._cleanup_run_lock.acquire(blocking=False)):
             return
-        now = time.time() if now is None else now
-        for job in self.db.items("jobs"):
-            if (job["phase"] != "completed" or not job.get("installation_verified") or not job.get("download_verified")
-                    or job.get("cleanup_at") is None or job["cleanup_at"] > now or job.get("cleaned_at")):
-                continue
-            try:
-                with self.control_lock:
+        try:
+            now = time.time() if now is None else now
+            for candidate in self.db.items("jobs"):
+                if self.stop_event.is_set():
+                    break
+                if not self._cleanup_due(candidate, now):
+                    continue
+                job_id = candidate["id"]
+                claimed = False
+                try:
+                    with self.control_lock:
+                        job = self.db.get_job(job_id)
+                        if not self._cleanup_guard(job, now):
+                            continue
+                        self.cleanup_jobs.add(job_id)
+                        claimed = True
+                    # Large archives must not block progress/cancel/config APIs
+                    # while reading all bytes. Manual cache mutations reject
+                    # the claimed job until this pass releases it.
                     if job.get("archive"):
-                        self.archives.cleanup(job)
-                        self.db.update(job["id"], cleaned_at=timestamp(), cleanup_error=None)
-                        continue
-                    _, final, _ = self.job_paths(job)
-                    if any(other["id"] != job["id"] and other.get("local_path") == str(final) and other["phase"] not in TERMINAL for other in self.db.items("jobs")):
-                        continue
-                    if final.exists():
-                        self._reuse_download(job, final)
-                        final.unlink()  # one exact owned file, never recursive or cloud cleanup
-                    self.db.update(job["id"], cleaned_at=timestamp(), cleanup_error=None)
-            except (StoreError, OSError) as exc:
-                self.db.update(job["id"], cleanup_error=safe_error(exc))
+                        manifest = self.archives.cleanup(job)
+                    else:
+                        _, final, _ = self.job_paths(job)
+                        manifest = [self._cleanup_file(final, lambda: self._reuse_download(job, final))] if final.exists() else []
+                    with self.control_lock:
+                        current = self.db.get_job(job_id)
+                        if current != job or not self._cleanup_guard(current, now):
+                            continue
+                        self.job_paths(current)
+                        # Check ALL files again before the first deletion, then
+                        # use the existing no-follow, dir-fd-relative remover.
+                        for item in manifest:
+                            path = self.root / item["path"]
+                            if file_signature(path) != tuple(item["identity"][:4] + [item["ctime_ns"]]):
+                                raise StoreError("清理前文件发生变化，已停止", 409)
+                        for item in manifest:
+                            self.cache._remove_item(item)
+                        self.db.update(job_id, cleaned_at=timestamp(), cleanup_error=None)
+                except (StoreError, CacheError, OSError) as exc:
+                    if not self.stop_event.is_set():
+                        self.db.update(job_id, cleanup_error=safe_error(exc))
+                except Cancelled:
+                    pass  # Shutdown/cancellation preserves remaining artifacts.
+                except Exception:
+                    self.db.update(job_id, cleanup_error="自动清理未完成；剩余文件保留，稍后将重新核验")
+                finally:
+                    if claimed:
+                        with self.control_lock:
+                            self.cleanup_jobs.discard(job_id)
+        finally:
+            self._cleanup_run_lock.release()
 
 
 def create_app(config=None, baidu=None, engine=None):
@@ -1916,6 +2027,10 @@ def make_handler(app):
                     result = app.cache.preview(data)
                 elif path == "/api/cache/clean" and method == "POST":
                     result = app.cache.clean(data)
+                elif path == "/api/cache/retention/preview" and method == "POST":
+                    result = app.cache.preview_retention()
+                elif path == "/api/cache/retention/apply" and method == "POST":
+                    result = app.cache.apply_retention(data)
                 elif path == "/api/sources":
                     result = {"items": app.sources.list_sources(), "cache": app.sources.cache_stats()} if method == "GET" else app.sources.create_source(data)
                     status = 201 if method == "POST" else 200
@@ -1941,6 +2056,10 @@ def make_handler(app):
                 elif (match := re.fullmatch(r"/api/resource-searches/([0-9a-f]{32})/results/([0-9a-f]{32})/import", path)) and method == "POST":
                     result = app.resource_search.import_result(match[1], match[2])
                     status = 202
+                elif path == "/api/console/connection" and method == "GET":
+                    result = app.connection.action("status")
+                elif (match := re.fullmatch(r"/api/console/connection/(check|pair|confirm|cancel|save)", path)) and method == "POST":
+                    result = app.connection.action(match[1], data)
                 elif path == "/api/console/status" and method == "GET":
                     result = app.console.status()
                 elif path == "/api/console/apps" and method == "GET":
@@ -1966,7 +2085,7 @@ def make_handler(app):
                     else:
                         raise StoreError("接口不存在", 404)
                 self.reply(status, result)
-            except (StoreError, CacheError, ResourceError, ConsoleError, DiscoveryError, ArchiveError,
+            except (StoreError, CacheError, ResourceError, ConsoleError, ConsoleConnectionError, DiscoveryError, ArchiveError,
                     FnosError, CloudSettingsError, CloudAuthorizationError) as exc:
                 self.reply(exc.status, {"error": safe_error(exc)})
             except (BrokenPipeError, ConnectionResetError):

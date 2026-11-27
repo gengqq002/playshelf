@@ -49,7 +49,7 @@ class RetryTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         root = Path(self.temp.name)
         (root / "downloads").mkdir()
-        self.config = server.Config(data_dir=root / "state", download_root=root / "downloads",
+        self.config = server.Config(ps5_addr="192.168.1.100", data_dir=root / "state", download_root=root / "downloads",
                                     baidu_retry_delays=(0, 0, 0), cloud_timeout=0, poll_interval=0,
                                     console_timeout=0, install_timeout=0)
         self.baidu, self.engine, self.extractor = ArchiveBaidu(), FakeEngine(), Extractor()

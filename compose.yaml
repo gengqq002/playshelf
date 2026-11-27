@@ -14,7 +14,7 @@ services:
       STORE_DATA_DIR: /state
       STORE_DOWNLOAD_ROOT: /downloads
       STORE_PORT: "7080"
-      PS5_ADDR: ${PS5_ADDR:?Set PS5_ADDR in .env}
+      PS5_ADDR: ${PS5_ADDR:-}
       STORE_ENGINE_URL: http://127.0.0.1:19113
       BDPAN_CONFIG_DIR: /bdpan-config
       FNOS_HOST: ${FNOS_HOST:-}

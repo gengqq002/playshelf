@@ -19,6 +19,12 @@ jobs:
         run: node --check web/app.js
       - name: Check cloud account page behavior
         run: node tests/cloud_accounts_ui.cjs
+      - name: Check console connection page behavior
+        run: node tests/console_connection_ui.cjs
+      - name: Check release auditor
+        run: python3 -m unittest discover -s tests -p test_release_audit.py -v
+      - name: Prepare clean release bundles
+        run: python3 scripts/make_release.py
       - name: Prepare and verify pinned build inputs
         run: python3 scripts/prepare_build.py
       - name: Validate Compose configuration
@@ -29,5 +35,6 @@ jobs:
         run: >-
           docker run --rm --network none
           -v "$PWD/tests:/app/tests:ro"
+          -v "$PWD/scripts:/app/scripts:ro"
           -e PYTHONPATH=/app:/opt/store-python
           playshelf:check python3 -m unittest discover -s /app/tests -v

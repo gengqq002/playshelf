@@ -1,6 +1,6 @@
 # PlayShelf · PS5 NAS 商店
 
-在浏览器中选择资源，由 NAS 完成百度网盘分享转存、下载、解压，再通过 PS5Upload 安装到 PS5。下载与安装服务运行在同一个 Docker 容器，电脑关闭后任务仍可继续。
+在浏览器中配置自己的网盘账号、选择资源，由 NAS 下载、解压，再通过 PS5Upload 安装到 PS5。下载与安装服务运行在同一个 Docker 容器，电脑关闭后任务仍可继续。
 
 ```text
 资源站 / 百度分享 → NAS 下载与解压 → PS5Upload Engine → PS5 Helper → 主机存储
@@ -16,28 +16,30 @@
 - **飞牛下载通道**：可连接飞牛官方百度应用，分别显示 NAS 会员与目录映射状态；验证共享目录后用于新任务下载，原有任务继续沿用创建时的引擎。见 [飞牛接入指南](docs/FNOS.md)。
 - **NAS 解压**：支持 RAR、ZIP、7z 及识别的分卷组；解压密码、完整性检查、多个安装包选择。
 - **任务进度**：分别显示下载、文件校验、解压、传输和安装状态；可识别的百度临时错误自动有限重试并保留完整分卷。
-- **主机管理**：读取 PS5 状态、空间、已安装条目和图标，查看包路径，调用 PS5Upload 的卸载与文件管理功能。
-- **缓存管理**：手动预览清理，安装核验成功后默认保留 24 小时，可改保留时间或禁用清理。
+- **主机管理**：通过 Web 连接向导检测 Helper、配对并保存 PS5 地址；读取状态、空间、已安装条目和图标，调用 PS5Upload 的卸载与文件管理功能。
+- **缓存管理**：手动预览清理，安装核验成功后默认保留 24 小时，可改保留时间或禁用清理。默认保留策略只影响新任务；已有完成任务可在预览后确认应用新策略。
 
 Linux NAS 在同一次任务执行中，可复用未变化文件的校验结果，包括解压时同步计算的 MD5／SHA-256，减少重复读盘。重启或重新执行任务仍会重新校验；适用的完整归档测试（`7z t`）和主机安装核验均保留，详见 [校验说明](docs/USAGE.md#密码与文件校验)。
 
 ## 部署
 
-目前提供源码构建，**没有发布可直接拉取的 PlayShelf 镜像**。目标平台为 Linux `amd64` NAS，使用 Docker Engine 与 Docker Compose v2，也可由 Dockge 管理。
+v0.1.0 的公共镜像为 `ghcr.io/gengqq002/playshelf:0.1.0`，目标平台为 Linux `amd64` NAS。使用 Docker Engine 与 Docker Compose v2，也可由 Dockge 管理；ARM64 尚未适配。
+
+在 NAS 新建空目录，从镜像取出部署文件：
 
 ```sh
-git clone https://github.com/gengqq002/playshelf.git
-cd playshelf
+mkdir playshelf && cd playshelf
+docker pull ghcr.io/gengqq002/playshelf:0.1.0
+docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.0 \
+  /opt/playshelf-deploy/deploy.tar.gz | tar -xz
 cp .env.example .env
-# 编辑 .env：填写 NAS_IP、PS5_ADDR，并确认三个持久化目录。
+# 编辑 .env：填写本机 NAS_IP，确认三个持久化目录；PS5_ADDR 可留空。
 mkdir -p data/state data/downloads data/bdpan
-python3 scripts/prepare_build.py
 docker compose config --quiet
-docker compose build store
 docker compose up -d store
 ```
 
-以上 `mkdir` 对应默认目录；使用自定义目录时先创建实际目录。私有仓库需先配置 GitHub 访问权限。构建材料从上游下载并校验 SHA-256，不随源码提交。
+以上 `mkdir` 对应默认目录；使用自定义目录时先创建实际目录。普通安装不需要访问私有 GitHub 仓库，也不需要 Git、Python 或本地构建。部署文件使用公共镜像，不包含 `build:`。
 
 启动后访问 `http://<NAS_IP>:<WEB_PORT>`，默认 Web 端口为 `7080`。首次访问密钥通过 NAS 终端读取：
 
@@ -45,7 +47,9 @@ docker compose up -d store
 docker compose exec store cat /state/admin-token
 ```
 
-首次百度授权、PS5 Helper／配对、SMB／NFS 挂载、Dockge 操作和升级方法见 **[Docker 部署指南](docs/DEPLOYMENT.md)**。日常操作、校验规则及错误处理见 **[使用说明](docs/USAGE.md)**。
+进入“主机游戏 → 连接 PS5”，填写主机地址，检测 Helper，按提示输入 PS5 屏幕上的六位配对码，确认就绪后保存。然后在“网盘管理”授权自己的账号、选择下载方式。
+
+首次授权、PS5 Helper、SMB／NFS、Dockge 和升级方法见 **[Docker 部署指南](docs/DEPLOYMENT.md)**。日常操作见 **[使用说明](docs/USAGE.md)**。镜像内还提供审计过的源码包 `/usr/local/share/playshelf/source.tar.gz`；分发与隐私检查见 **[发布说明](docs/RELEASE.md)**。不要把自己的生产状态目录或网盘授权目录打包给其他安装者。
 
 ## 依赖与引用
 
@@ -64,7 +68,7 @@ docker compose exec store cat /state/admin-token
 
 ## 当前边界
 
-- 仅适配百度网盘，未接入夸克或 QQ。百度会员权益及实际速度由官方 CLI／服务端决定，不保证与桌面客户端速度相同。
+- 当前可用网盘是百度，下载方式为 CLI 或飞牛百度应用；夸克、115、Windows 客户端及 QQ 尚未接入。会员权益及实际速度由对应官方通道／服务端决定，不保证与桌面客户端相同。
 - 最终安装格式为 PKG／FPKG；压缩包只是运输格式。文件夹版、exFAT、磁盘镜像、VPK、嵌套压缩包不作为安装输入。
 - 多选支持批量下载；**尚不支持本体／更新／DLC 批量自动安装**。单个任务沿用现有安装流程。
 - 安装位置沿用主机／PS5Upload 的现有选择，完成后显示实际路径；已有 M.2 安装验证，**没有逐任务选盘功能**。
@@ -75,12 +79,13 @@ docker compose exec store cat /state/admin-token
 
 ## 开发检查
 
-构建后可用不挂载生产数据的独立容器运行回归：
+源码构建和发布步骤见 [部署指南](docs/DEPLOYMENT.md#10-从源码构建可选) 与 [发布说明](docs/RELEASE.md)。可用不挂载生产数据的独立容器运行回归：
 
 ```sh
 docker run --rm --network none \
-  -v "$PWD/tests:/app/tests:ro" -e PYTHONPATH=/app:/opt/store-python \
-  playshelf:local python3 -m unittest discover -s /app/tests -v
+  -v "$PWD/tests:/app/tests:ro" -v "$PWD/scripts:/app/scripts:ro" \
+  -e PYTHONPATH=/app:/opt/store-python \
+  ghcr.io/gengqq002/playshelf:0.1.0 python3 -m unittest discover -s /app/tests -v
 node --check web/app.js
 ```
 

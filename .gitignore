@@ -29,3 +29,4 @@ venv/
 /SPEC.md
 /deploy/
 /web/assets/chipdale.png
+/dist/

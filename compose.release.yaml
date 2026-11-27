@@ -1,0 +1,57 @@
+services:
+  store:
+    image: ghcr.io/gengqq002/playshelf:${IMAGE_TAG:-0.1.0}
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 20s
+    ports:
+      - "${NAS_IP:?Set NAS_IP in .env}:${WEB_PORT:-7080}:7080"
+      - "${NAS_IP:?Set NAS_IP in .env}:${ENGINE_PORT:-19113}:19113"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      STORE_DATA_DIR: /state
+      STORE_DOWNLOAD_ROOT: /downloads
+      STORE_PORT: "7080"
+      PS5_ADDR: ${PS5_ADDR:-}
+      STORE_ENGINE_URL: http://127.0.0.1:19113
+      BDPAN_CONFIG_DIR: /bdpan-config
+      FNOS_HOST: ${FNOS_HOST:-}
+      FNOS_PORT: ${FNOS_PORT:-5666}
+      FNOS_SCHEME: ${FNOS_SCHEME:-http}
+      FNOS_ALLOW_HTTP: ${FNOS_ALLOW_HTTP:-0}
+      FNOS_REMOTE_ROOT: ${FNOS_REMOTE_ROOT:-}
+      FNOS_MAPPING_ID: ${FNOS_MAPPING_ID:-}
+      FNOS_BAIDU_UK: ${FNOS_BAIDU_UK:-}
+      FNOS_CONFIG_DIR: /state/fnos-auth
+      PS5UPLOAD_ENGINE_PORT: "19113"
+      PS5UPLOAD_DATA_DIR: /state/ps5upload
+      PS5UPLOAD_STAGING_DIR: /downloads/.engine-staging
+      PS5UPLOAD_PKG_HOST_IP: ${NAS_IP:?Set NAS_IP in .env}
+      PS5UPLOAD_PKG_HOST_PORT: ${ENGINE_PORT:-19113}
+      PS5UPLOAD_DOCKER: "1"
+      PS5UPLOAD_PARENT_WATCH: "0"
+    volumes:
+      - type: bind
+        source: ${STATE_DIR:-./data/state}
+        target: /state
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DOWNLOAD_DIR:-./data/downloads}
+        target: /downloads
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${BDPAN_DIR:-./data/bdpan}
+        target: /bdpan-config
+        bind:
+          create_host_path: false
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7080/api/health', timeout=4).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

@@ -24,9 +24,11 @@ PS5Upload 的许可索引包括完整上游发行项目的组件，也包含本�
 
 `build/licenses/` 保存下载的 PS5Upload 根许可／`LICENSES` 文本、bdpan-storage 的仓库许可、zxing-cpp 许可和 fnOS CLI 许可；7-Zip 的许可从已核验的官方归档提取。fnOS CLI 的许可仅从固定 tag 的官方发布包中提取 `package/LICENSE`，不执行 npm 安装或包内代码；原生程序的压缩包和解压后文件分别校验 SHA-256。它们在构建镜像时随组件复制。`build/` 不进入 Git。
 
-`ca-certificates.crt` 从构建机 Python 信任的系统 CA 集合导出，或用 `--ca-bundle` 指定可信 PEM 文件；它是构建环境的信任根，不是来自某个固定版本的官方二进制，故不标成“官方固定 SHA-256”。
+镜像的 CA 证书来自 Ubuntu 官方 `ca-certificates` 软件包，并通过 APT 的发行版签名校验安装；不导出或复制构建机、开发者电脑或 NAS 的系统信任根。准备脚本的 `--ca-bundle` 只控制该次下载的 HTTPS 信任校验，不将所指定证书复制进镜像。
 
-本仓库目前提供源码与构建方法，没有发布可拉取的 PlayShelf 容器镜像。对外分发组合镜像时，应一起提供相应版权声明、许可证和各组件要求的对应源码／源码获取安排；本清单不替代上游完整发行说明。
+PlayShelf v0.1.0 的公共镜像地址为 `ghcr.io/gengqq002/playshelf:0.1.0`，仅提供 Linux amd64。镜像在 `/usr/local/share/playshelf/source.tar.gz` 附带本项目该版本的源码包，在 `/opt/playshelf-deploy/deploy.tar.gz` 附带部署文件。GitHub 仓库保持私有不影响获取镜像中的这些文件。
+
+本项目源码包不包含上游二进制的完整源码。上游固定版本源码入口列在上表，随镜像提供的许可位于 `/usr/local/share/licenses/` 和发行版 `/usr/share/doc/`。发布者仍需按每个上游组件的实际许可履行对应源码、版权声明及其他分发义务；不能把 PlayShelf 源码包当作所有第三方组件的对应源码。本清单不替代上游完整发行说明。
 
 ## 参考项目和外部服务
 

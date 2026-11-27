@@ -153,7 +153,7 @@ class ArchiveJobs:
                                   download={"bytes": amount, "total_bytes": total, "percent": percent, "speed_bps": speed},
                                   percent=percent)
 
-    def _reuse_volume(self, volume, final, *, job_id=None, label="复核已下载分卷", operation="archive_volume"):
+    def _reuse_volume(self, volume, final, *, job_id=None, label="复核已下载分卷", operation="archive_volume", cancel=None):
         if not final.exists():
             if volume.get("verified") or volume.get("download_complete"):
                 raise self.s.StoreError("已校验分卷不见了，不会替换为其他文件", 409)
@@ -162,7 +162,7 @@ class ArchiveJobs:
             raise self.s.StoreError("分卷文件未归属到校验记录或身份已变化", 409)
         identity = self.s.file_identity(final)
         size, md5, sha = (self.app._hash_file(job_id, final, operation, label) if job_id
-                         else self.s.file_hashes(final))
+                         else self.s.file_hashes(final, cancel=cancel) if cancel is not None else self.s.file_hashes(final))
         if (size, md5, sha) != (volume["size"], volume.get("local_md5", volume.get("md5_verified")), volume.get("sha256")) or self.s.file_identity(final) != identity:
             if job_id:
                 self.app._verification_failed(job_id)
@@ -505,19 +505,23 @@ class ArchiveJobs:
             return self.app.public_job(job)
 
     def cleanup(self, job):
+        """Return a fully verified manifest; StoreApp commits deletion later.
+
+        Do not create missing directories or remove anything during hashing.
+        The caller holds an exclusive task claim, not the global control lock.
+        """
         directory, package, _ = self.app.job_paths(job)
         files = []
         if package.exists():
-            self.app._reuse_download(job, package)
-            files.append((package, job["file_identity"]))
+            files.append(self.app._cleanup_file(package, lambda: self.app._reuse_download(job, package)))
+        volumes = directory / "volumes"
+        if volumes.is_symlink() or (volumes.exists() and not volumes.is_dir()):
+            raise self.s.StoreError("分卷目录不安全，自动清理已停止", 409)
         for volume in job["archive_files"]:
-            final, _ = self._paths(job, volume)
+            final = volumes / self.s.valid_filename(volume["name"])
+            if final.is_symlink():
+                raise self.s.StoreError("分卷文件路径不安全，自动清理已停止", 409)
             if final.exists():
-                self._reuse_volume(volume, final)
-                files.append((final, volume["file_identity"]))
-        # Verify the whole manifest before removing any file, then each identity.
-        for path, expected in files:
-            self.app.job_paths(job)
-            if self.s.file_identity(path) != expected:
-                raise self.s.StoreError("清理前文件身份发生变化，已停止", 409)
-            path.unlink()
+                files.append(self.app._cleanup_file(final, lambda volume=volume, final=final:
+                    self._reuse_volume(volume, final, cancel=self.app.stop_event)))
+        return files

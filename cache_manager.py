@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import json
+import math
 import posixpath
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +23,112 @@ class CacheManager:
     def __init__(self, app):
         self.app = app
         self.previews = {}
+        self.retention_previews = {}
+
+    def _retention_policy(self):
+        hours = self.app.db.setting("retain_hours", 24)
+        automatic = self.app.db.setting("auto_cleanup", True)
+        if type(hours) is not int or not -1 <= hours <= 87600 or type(automatic) is not bool:
+            raise CacheError("当前缓存保留策略无效，请先保存设置", 409)
+        return {"retain_hours": hours, "auto_cleanup": automatic}
+
+    def _retention_blocked(self, job):
+        if job.get("phase") != "completed":
+            return "任务尚未安装完成"
+        if job.get("installation_verified") is not True or job.get("download_verified") is not True:
+            return "安装或下载尚未核验成功"
+        if job.get("cleaned_at"):
+            return "缓存已清理"
+        if job["id"] in self.app.active_jobs or job["id"] in self.app.cleanup_jobs:
+            return "任务或缓存清理仍在进行"
+        if job.get("download_backend") == "fnos" and any(
+                state.get("submit_attempted") and state.get("pause_confirmed") is not True
+                and state.get("phase") != "handed_off" for state in (job.get("fnos_downloads") or {}).values()):
+            return "飞牛远端停止尚未确认"
+        return ""
+
+    @staticmethod
+    def _retention_origin(job, now):
+        try:
+            value = datetime.fromisoformat(job.get("completed_at", "").replace("Z", "+00:00"))
+            if value.tzinfo is not None and 0 <= value.timestamp() <= now:
+                return value.timestamp(), "completed_at"
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            pass
+        deadline, hours = job.get("cleanup_at"), job.get("retain_hours")
+        if (type(deadline) in (int, float) and math.isfinite(deadline)
+                and type(hours) is int and hours >= 0 and 0 <= deadline - hours * 3600 <= now):
+            return deadline - hours * 3600, "previous_deadline"
+        # Legacy forever-retained records lack a reliable completion time.
+        # Do not guess from updated_at (a later error can change that field).
+        return now, "preview_time"
+
+    def preview_retention(self):
+        """Preview applying current policy to a fixed set of verified successes."""
+        with self.app.control_lock:
+            policy = self._retention_policy()
+            now = time.time()
+            entries, snapshots, skipped = [], {}, []
+            for job in self.app.db.items("jobs"):
+                reason = self._retention_blocked(job)
+                if reason:
+                    skipped.append({"job_id": job["id"], "title": job.get("title", job["filename"]), "reason": reason})
+                    continue
+                origin, basis = self._retention_origin(job, now)
+                deadline = None if policy["retain_hours"] == -1 else origin + policy["retain_hours"] * 3600
+                previous = job.get("cleanup_at")
+                previous = previous if type(previous) in (int, float) and math.isfinite(previous) else None
+                entries.append({"job_id": job["id"], "title": job.get("title", job["filename"]),
+                    "old_retain_hours": job.get("retain_hours"), "old_cleanup_at": previous,
+                    "new_cleanup_at": deadline, "retention_origin": origin, "origin_basis": basis,
+                    "due_now": deadline is not None and deadline <= now,
+                    "will_cleanup_now": policy["auto_cleanup"] and deadline is not None and deadline <= now})
+                snapshots[job["id"]] = job
+            self.retention_previews = {key: value for key, value in self.retention_previews.items() if value["expires_at"] > now}
+            if len(self.retention_previews) >= 100:
+                raise CacheError("待确认操作过多，请稍后重试", 429)
+            token = secrets.token_urlsafe(32)
+            result = {"confirmation_token": token, "expires_at": now + 300, **policy,
+                "entries": entries, "candidate_count": len(entries), "skipped": skipped,
+                "notice": "仅更新本次列出的已核验安装成功任务；到期文件仍须通过所有权与完整性核验才会清理。"}
+            if any(entry["origin_basis"] == "preview_time" for entry in entries):
+                result["notice"] += " 部分旧任务没有可靠完成时间，将以本次预览时间计算保留期限。"
+            if not policy["auto_cleanup"]:
+                result["notice"] += " 自动清理当前关闭，本次只修改期限，不删除文件。"
+            self.retention_previews[token] = {**result, "jobs": snapshots}
+            return result
+
+    def apply_retention(self, data):
+        token = data.get("confirmation_token") if isinstance(data, dict) else None
+        if not isinstance(token, str):
+            raise CacheError("缺少保留策略确认")
+        with self.app.control_lock, self.app.db.lock:
+            preview = self.retention_previews.pop(token, None)
+            if not preview or preview["expires_at"] < time.time():
+                raise CacheError("保留策略确认已过期或使用，请重新预览", 409)
+            policy = self._retention_policy()
+            if any(policy[key] != preview[key] for key in policy):
+                raise CacheError("全局保留策略已变化，请重新预览", 409)
+            jobs = {}
+            for identity, snapshot in preview["jobs"].items():
+                current = self.app.db.get_job(identity)
+                if current != snapshot or self._retention_blocked(current):
+                    raise CacheError("预览后任务状态已变化，未应用策略，请重新预览", 409)
+                jobs[identity] = current
+            stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            # Commit the fixed batch atomically; no network or file deletion in
+            # this transaction. Do not call per-job update, which commits each.
+            with self.app.db.conn:
+                for entry in preview["entries"]:
+                    job = jobs[entry["job_id"]]
+                    job.update(retain_hours=policy["retain_hours"], cleanup_at=entry["new_cleanup_at"],
+                               retention_applied_at=stamp, cleanup_error=None, updated_at=stamp)
+                    self.app.db.conn.execute("UPDATE jobs SET body=? WHERE id=?",
+                        (json.dumps(job, ensure_ascii=False), job["id"]))
+            self.app.cleanup_wake.set()
+            return {"ok": True, "applied_count": len(jobs), **policy, "entries": preview["entries"],
+                    "message": "已应用保留策略；到期文件将由后台独立核验并清理" if policy["auto_cleanup"] else
+                               "已应用保留策略；自动清理保持关闭"}
 
     def _path(self, value, allow_root=False):
         if not isinstance(value, str) or len(value) > 2000 or "\\" in value:
@@ -50,6 +158,8 @@ class CacheManager:
     def _guard(self, relative):
         jobs = self._jobs(relative)
         for job in jobs:
+            if job["id"] in self.app.cleanup_jobs:
+                raise CacheError("自动清理正在核验此任务的缓存，请稍后刷新", 409)
             if job.get("download_backend") == "fnos" and any(
                     s.get("submit_attempted") and s.get("pause_confirmed") is not True
                     and s.get("phase") not in {"paused", "stopped", "failed", "handed_off"}
@@ -270,6 +380,8 @@ class CacheManager:
                 else:
                     if [current.st_size, current.st_mtime_ns] != expected[2:4] or current.st_nlink != 1:
                         raise CacheError("文件在清理期间变化，已停止", 409)
+                    if "ctime_ns" in item and current.st_ctime_ns != item["ctime_ns"]:
+                        raise CacheError("文件在清理期间变化，已停止", 409)
                     os.unlink(parts[-1], dir_fd=fd)
             finally:
                 os.close(fd)
@@ -277,5 +389,7 @@ class CacheManager:
             self._path(str(Path(item["path"]).parent).replace("\\", "/"), allow_root=True) if len(parts) > 1 else self.app.check_storage()
             current = self._identity(path)
             if current[:2] != item["identity"][:2] or (not item["is_dir"] and current != item["identity"]):
+                raise CacheError("文件在清理期间变化，已停止", 409)
+            if "ctime_ns" in item and path.lstat().st_ctime_ns != item["ctime_ns"]:
                 raise CacheError("文件在清理期间变化，已停止", 409)
             path.rmdir() if item["is_dir"] else path.unlink()

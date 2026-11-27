@@ -14,7 +14,7 @@ class CacheTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.base = Path(self.temp.name)
         (self.base / "downloads").mkdir()
-        self.app = server.create_app(server.Config(data_dir=self.base / "state", download_root=self.base / "downloads",
+        self.app = server.create_app(server.Config(ps5_addr="192.168.1.100", data_dir=self.base / "state", download_root=self.base / "downloads",
                                                    cloud_timeout=0, poll_interval=0, console_timeout=0, install_timeout=0),
                                      FakeBaidu(), FakeEngine())
 

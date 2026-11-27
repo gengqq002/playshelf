@@ -38,7 +38,8 @@ class JobSubmissionTests(unittest.TestCase):
         self.assertEqual(len(self.app.db.items("jobs")), 1)
 
     def test_request_id_and_private_fingerprint_persist_across_restart(self):
-        data = self.body()
+        # A non-hex extraction code cannot accidentally occur inside a UUID.
+        data = self.body(share_pwd="Z9qX")
         first = self.app.create_job(data)
         self.restart()
         with patch.object(self.baidu, "browse", side_effect=AssertionError("No cloud validation on replay")):
@@ -47,7 +48,7 @@ class JobSubmissionTests(unittest.TestCase):
         self.assertEqual(record["request_id"], REQUEST_ID)
         self.assertRegex(record["request_fingerprint"], r"^[a-f0-9]{64}$")
         public = json.dumps(self.app.public_job(record))
-        for private in ("request_id", "request_fingerprint", "share_pwd", "62b2"):
+        for private in ("request_id", "request_fingerprint", "share_pwd", "Z9qX"):
             self.assertNotIn(private, public)
 
     def test_same_id_changed_parameters_are_rejected_before_remote_validation(self):
