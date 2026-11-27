@@ -1,0 +1,40 @@
+FROM ubuntu:24.04 AS runtime
+ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+COPY build/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g; s|http://security.ubuntu.com|https://security.ubuntu.com|g' /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 update \
+    && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 install -y --no-install-recommends python3 ca-certificates libgcc-s1 libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+COPY build/ps5upload-engine /usr/local/bin/ps5upload-engine
+COPY build/bdpan-installer-linux-amd64 /tmp/bdpan-installer
+RUN echo '7e12197f57f56ddeec8de8123774116a053500cd1249602ef2263a9935e77aab  /usr/local/bin/ps5upload-engine' | sha256sum -c - \
+    && echo '02050e9a5ed5c5ddc314bf920c103238a669366a130e3bd43a125d83fdd00548  /tmp/bdpan-installer' | sha256sum -c - \
+    && chmod 755 /usr/local/bin/ps5upload-engine /tmp/bdpan-installer \
+    && /tmp/bdpan-installer --yes --keep --dir /opt/bdpan --version 3.9.0 \
+    && rm /tmp/bdpan-installer
+ENV PATH="/opt/bdpan:${PATH}"
+RUN echo "657392621152ba79a4caf6942eaf3b26ec56b25b03d39456ae227fc680434742  $(command -v bdpan)" | sha256sum -c - \
+    && bdpan version --no-check-update && ldd /usr/local/bin/ps5upload-engine
+
+FROM runtime AS app
+WORKDIR /app
+RUN apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 update \
+    && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 install -y --no-install-recommends python3-pil \
+    && rm -rf /var/lib/apt/lists/*
+COPY build/zxing-cpp.whl /tmp/zxing-cpp.whl
+RUN echo '4e4731740113992feb35601c5c322aac7c96a7d89c5b956337c95ff53c8a3a65  /tmp/zxing-cpp.whl' | sha256sum -c - \
+    && python3 -m zipfile -e /tmp/zxing-cpp.whl /opt/store-python \
+    && rm /tmp/zxing-cpp.whl
+ENV PYTHONPATH=/opt/store-python
+COPY build/7zip-linux/7zzs /usr/local/bin/7zz
+COPY build/7zip-linux/License.txt /usr/local/share/licenses/7zip/License.txt
+COPY build/licenses /usr/local/share/licenses/playshelf-third-party
+COPY THIRD_PARTY_NOTICES.md /usr/local/share/licenses/playshelf-third-party/README.md
+RUN echo '0b58a64e71ebdf53751cd954cad1cc552c6a11ef51336bee6acafbdc54c28c1f  /usr/local/bin/7zz' | sha256sum -c - \
+    && chmod 755 /usr/local/bin/7zz \
+    && /usr/local/bin/7zz i > /tmp/7zip-formats.txt \
+    && grep -q Rar /tmp/7zip-formats.txt
+COPY server.py run.py cache_manager.py resource_sources.py console_manager.py site_2468c_adapter.py source_discovery.py resource_search.py archive_support.py archive_jobs.py catalog_view.py /app/
+COPY web /app/web
+EXPOSE 7080 19113
+CMD ["python3", "/app/run.py"]

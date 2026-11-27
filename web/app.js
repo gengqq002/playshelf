@@ -1,0 +1,1973 @@
+(() => {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+  const SESSION_KEY = 'playshelf.access-token';
+  const RESOURCE_PAGE_SIZE = 48;
+  const PAGES = { library: '网盘资源库', console: '主机游戏', jobs: '下载任务', sources: '资源站', storage: '存储管理', settings: '商店设置' };
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const ICONS = {
+    'chevron-up': ['m6 15 6-6 6 6'],
+    'chevron-down': ['m6 9 6 6 6-6'],
+    library: ['M3 3h7v7H3z', 'M14 3h7v7h-7z', 'M3 14h7v7H3z', 'M14 14h7v7h-7z'],
+    download: ['M12 3v12', 'm7 10 5 5 5-5', 'M4 16v4h16v-4'],
+    settings: ['M4 7h16', 'M4 17h16', 'M8 4v6', 'M16 14v6'],
+    console: ['M7 6h10c2 0 3 2 3.5 5l1 7c.3 2-2 3-3.2 1l-2-3H7.7l-2 3c-1.2 2-3.5 1-3.2-1l1-7C4 8 5 6 7 6Z', 'M7 9v5', 'M4.5 11.5h5', 'M16 10h.01', 'M18 12.5h.01'],
+    logout: ['M9 4H4v16h5', 'M10 12h11', 'm17 8 4 4-4 4'],
+    refresh: ['M20 11a8 8 0 0 0-14-5L3 9', 'M3 3v6h6', 'M4 13a8 8 0 0 0 14 5l3-3', 'M15 15h6v6'],
+    plus: ['M12 5v14', 'M5 12h14'],
+    search: ['M21 21l-5-5', 'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z'],
+    info: ['M12 8h.01', 'M12 11v6', 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z'],
+    storage: ['M4 3h16v18H4z', 'M4 14h16', 'M8 18h.01', 'M12 18h.01'],
+    lock: ['M6 10h12v11H6z', 'M8 10V6a4 4 0 0 1 8 0v4', 'M12 14v3'],
+    'arrow-right': ['M4 12h16', 'm14 6 6 6-6 6'],
+    close: ['m6 6 12 12', 'm18 6-12 12'],
+    cloud: ['M7 18h11a4 4 0 0 0 1-7.9A7 7 0 0 0 5.2 9 4.6 4.6 0 0 0 7 18Z'],
+    external: ['M14 3h7v7', 'm21 3-10 10', 'M10 3H3v18h18v-7'],
+    'chevron-left': ['m15 5-7 7 7 7'],
+    'chevron-right': ['m9 5 7 7-7 7'],
+    package: ['m12 3 9 5v9l-9 5-9-5V8l9-5Z', 'm3 8 9 5 9-5', 'M12 13v9', 'm7 5.8 9 5V14'],
+    folder: ['M3 7V5h6l2 2h10v13H3V7Z'],
+    file: ['M5 3h9l5 5v13H5V3Z', 'M14 3v6h5', 'M8 13h8', 'M8 17h5'],
+    check: ['m5 12 4 4 10-10'],
+    clock: ['M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z', 'M12 6v6l4 2'],
+    play: ['m8 5 11 7-11 7V5Z'],
+    warning: ['m12 3 10 18H2L12 3Z', 'M12 9v5', 'M12 17h.01'],
+    globe: ['M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z', 'M2 12h20', 'M12 2c5 5 5 15 0 20', 'M12 2c-5 5-5 15 0 20'],
+    trash: ['M3 6h18', 'M5 6l1 15h12l1-15', 'M9 6V3h6v3', 'M10 10v7', 'M14 10v7'],
+  };
+  const PHASES = {
+    queued: '排队中', validating: '检查资源', transferring_cloud: '转存到网盘',
+    downloading: '下载到 NAS', verifying: '校验文件', ready_to_install: '等待安装',
+    inspecting_archive: '检查压缩包', extracting: 'NAS 正在解压', awaiting_package: '等待选择安装包',
+    waiting_console: '等待主机上线', installing: '正在安装', completed: '已完成',
+    failed: '任务失败', cancelled: '已取消', interrupted: '任务已中断',
+  };
+  const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+  const SOURCE_ACTIVE = new Set(['queued', 'running', 'paused']);
+  const SOURCE_STATUS = { queued: '排队中', running: '正在同步', paused: '已暂停', completed: '同步完成', partial: '部分完成', failed: '同步失败', cancelled: '已取消', interrupted: '同步已中断' };
+  const ATTENTION = new Set(['failed', 'interrupted', 'ready_to_install', 'waiting_console', 'awaiting_package']);
+  const AFTER_DOWNLOAD = new Set(['ready_to_install', 'waiting_console', 'installing', 'completed', 'inspecting_archive', 'extracting', 'awaiting_package']);
+  const state = {
+    token: '', authenticated: false, authenticating: false, sessionSeq: 0, page: 'library',
+    catalog: [], games: [], catalogCounts: {}, jobs: [], status: null, settings: null, platform: 'all', jobFilter: 'all',
+    formatFilter: 'all', showUnknown: false, variantGame: null, variantFormat: 'all', variantPage: 1,
+    query: '', catalogPage: 1, catalogLoaded: false, jobsLoaded: false, jobsSignature: '',
+    polling: false, timer: null, jobsTimer: null, jobsPolling: false, jobsRequest: null, jobsSyncedAt: null, jobsError: '', pendingActions: new Set(),
+    share: null, browseSeq: 0, submittingJob: false, packageChoice: null, packageSubmitting: false, passwordRetryJob: null, passwordRetrySubmitting: false,
+    consoleData: null, installed: [], installedAddress: '', installedQuery: '', consoleLoaded: false, consoleLoading: false,
+    sources: [], sourcesLoaded: false, sourceLoading: false, editingSource: null, pendingSources: new Set(), sourceRuns: new Map(), sourcePollTick: 0,
+    sourceHistory: new Map(), sourceHistoryOpen: new Set(), sourceHistoryLoading: new Set(), sourceHistoryErrors: new Map(), sourceCatalogDirty: false,
+    remoteSearch: null, remotePage: 1, remoteSubmitting: false, remotePollBusy: false, remoteSearchSeq: 0, remoteSelectedSources: null, pendingImports: new Set(),
+    storageTab: 'nas', storageData: null, storagePath: '', storageLoading: false, storageSelected: new Map(), storageLoaded: false,
+    storagePaths: { nas: '', ps5: '/data' }, storageSeq: 0, appDetailSeq: 0, appDetail: null,
+    confirmation: null, confirming: false,
+  };
+  const busyContents = new WeakMap();
+  const consoleCovers = { epoch: 0, cache: new Map(), targets: new Map(), queue: [], active: 0 };
+
+  function el(tag, className, text) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text !== undefined && text !== null) element.textContent = String(text);
+    return element;
+  }
+  function icon(name) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('class', 'icon');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const d of ICONS[name] || ICONS.file) {
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('d', d);
+      svg.append(path);
+    }
+    return svg;
+  }
+  function button(text, className, onClick, iconName) {
+    const b = el('button', `button ${className || ''}`);
+    b.type = 'button';
+    if (iconName) b.append(icon(iconName));
+    b.append(el('span', '', text));
+    b.addEventListener('click', onClick);
+    return b;
+  }
+  function restoreRenderedFocus(container, key) {
+    if (!key) return;
+    const target = [...container.querySelectorAll('[data-focus-key]')].find((element) => element.dataset.focusKey === key);
+    if (target && !target.disabled) target.focus({ preventScroll: true });
+  }
+  function finite(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+  function bytes(value) {
+    const n = finite(value);
+    if (n === null || n < 0) return '—';
+    if (n === 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
+    return `${(n / (1024 ** i)).toFixed(i < 2 ? 0 : 1)} ${units[i]}`;
+  }
+  function dateText(value, compact = false) {
+    if (value === null || value === undefined || value === '') return '—';
+    const raw = typeof value === 'number' && value < 1e12 ? value * 1000 : value;
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleString('zh-CN', compact
+      ? { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }
+      : { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  function retainText(value) {
+    const n = finite(value);
+    if (n === -1) return '安装成功后永久保留';
+    if (n === 0) return '安装成功后清理 NAS 安装包';
+    return `安装成功后保留 ${n === null ? 24 : n} 小时`;
+  }
+  function errorText(error) { return error instanceof Error ? error.message : String(error || '操作未完成，请重试。'); }
+  function safeUrl(value) {
+    try {
+      const url = new URL(String(value || ''), location.origin);
+      return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
+    } catch (_) { return null; }
+  }
+  function safeCover(value) {
+    if (!value) return null;
+    try {
+      const url = new URL(String(value), location.origin);
+      return url.origin === location.origin && ['http:', 'https:'].includes(url.protocol) ? url.href : null;
+    } catch (_) { return null; }
+  }
+  function platformName(item) {
+    const value = String(item.platform || '').toUpperCase();
+    if (value.includes('PS5') || value.includes('PLAYSTATION5') || value.includes('PLAYSTATION 5')) return 'PS5';
+    if (value.includes('PS4') || value.includes('PLAYSTATION4') || value.includes('PLAYSTATION 4')) return 'PS4';
+    return value || '游戏资源';
+  }
+  function showError(id, message) {
+    const target = $(id);
+    target.textContent = message || '';
+    target.hidden = !message;
+  }
+  function setBusy(target, busy, label = '处理中…') {
+    if (busy) {
+      if (!busyContents.has(target)) busyContents.set(target, [...target.childNodes]);
+      target.replaceChildren(el('span', 'spinner'), el('span', '', label));
+      target.disabled = true;
+      target.setAttribute('aria-busy', 'true');
+    } else {
+      const original = busyContents.get(target);
+      if (original) target.replaceChildren(...original);
+      busyContents.delete(target);
+      target.disabled = false;
+      target.removeAttribute('aria-busy');
+    }
+  }
+  function toast(message, isError = false) {
+    const node = el('div', `toast${isError ? ' error' : ''}`);
+    node.setAttribute('role', isError ? 'alert' : 'status');
+    node.append(icon(isError ? 'warning' : 'check'), el('span', '', message));
+    $('toast-container').append(node);
+    setTimeout(() => { node.classList.add('leaving'); setTimeout(() => node.remove(), 220); }, isError ? 7000 : 4500);
+  }
+  function loading(target, message) {
+    const node = el('div', 'loading-state');
+    node.append(el('span', 'spinner'), el('span', '', message));
+    target.replaceChildren(node);
+  }
+  function empty(target, title, description, iconName, action) {
+    const node = el('div', 'empty-state');
+    const symbol = el('span', 'empty-state-icon'); symbol.append(icon(iconName));
+    node.append(symbol, el('h3', '', title), el('p', '', description));
+    if (action) node.append(button(action.text, 'secondary', action.run, action.icon));
+    target.replaceChildren(node);
+  }
+
+  async function api(path, { method = 'GET', body, timeout = 30000, lockOnUnauthorized = true } = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      const headers = { 'X-Store-Token': state.token, Accept: 'application/json' };
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      const response = await fetch(path, { method, headers, signal: controller.signal, cache: 'no-store', credentials: 'same-origin', ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (response.status === 401 && state.authenticated && lockOnUnauthorized) lockApp('访问密钥已失效，请重新输入。');
+        const detail = typeof data.error === 'string' ? data.error : `请求失败（${response.status}）`;
+        const error = new Error(detail); error.httpStatus = response.status; throw error;
+      }
+      return data;
+    } catch (error) {
+      if (error.name === 'AbortError') throw new Error('服务响应超时，请稍后重试。');
+      if (error instanceof TypeError) throw new Error('暂时无法连接 NAS，请检查网络或服务状态。');
+      throw error;
+    } finally { clearTimeout(timer); }
+  }
+
+  function lockApp(message = '') {
+    state.authenticated = false;
+    state.token = '';
+    clearTimeout(state.timer);
+    state.timer = null;
+    clearTimeout(state.jobsTimer); state.jobsTimer = null; state.jobsSyncedAt = null; state.jobsError = ''; state.sessionSeq += 1; state.jobsRequest = null; state.jobsPolling = false;
+    state.consoleLoaded = false; state.sourcesLoaded = false; state.storageLoaded = false;
+    state.consoleData = null; state.installed = []; state.sources = []; state.storageData = null;
+    state.installedAddress = '';
+    resetConsoleCovers();
+    state.catalog = []; state.games = []; state.catalogCounts = {}; state.variantGame = null;
+    state.sourceRuns.clear(); state.storageSelected.clear(); state.appDetailSeq += 1; state.storageSeq += 1;
+    state.sourceHistory.clear(); state.sourceHistoryOpen.clear(); state.sourceHistoryErrors.clear(); state.sourcePollTick = 0;
+    state.remoteSearch = null; state.remoteSearchSeq += 1; state.remoteSelectedSources = null; state.pendingImports.clear();
+    try { sessionStorage.removeItem(SESSION_KEY); } catch (_) { /* Storage can be disabled by browser policy. */ }
+    for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+    $('app-shell').hidden = true;
+    $('login-screen').hidden = false;
+    $('access-key').value = '';
+    showError('login-error', message);
+    document.title = 'PlayShelf · 私人游戏商店';
+  }
+
+  async function login(token) {
+    if (state.authenticating) return;
+    state.authenticating = true;
+    state.token = token.trim();
+    showError('login-error', '');
+    setBusy($('login-button'), true, '正在连接…');
+    try {
+      await api('/api/login', { method: 'POST', body: {}, timeout: 15000 });
+      state.authenticated = true;
+      state.sessionSeq += 1; state.jobsRequest = null; state.jobsPolling = false;
+      scheduleJobsPoll();
+      try { sessionStorage.setItem(SESSION_KEY, state.token); } catch (_) { /* Keep the key in memory when storage is unavailable. */ }
+      $('access-key').value = '';
+      $('login-screen').hidden = true;
+      $('app-shell').hidden = false;
+      showPage(state.page, false);
+      await loadInitial();
+      schedulePoll();
+    } catch (error) {
+      state.token = '';
+      try { sessionStorage.removeItem(SESSION_KEY); } catch (_) { /* No persisted key. */ }
+      showError('login-error', errorText(error));
+      $('access-key').focus();
+    } finally {
+      state.authenticating = false;
+      setBusy($('login-button'), false);
+    }
+  }
+
+  function showPage(page, updateHistory = true) {
+    if (!Object.keys(PAGES).includes(page)) page = 'library';
+    state.page = page;
+    for (const name of Object.keys(PAGES)) $(`page-${name}`).hidden = name !== page;
+    document.querySelectorAll('.nav-item').forEach((node) => {
+      const active = node.dataset.page === page;
+      node.classList.toggle('active', active);
+      if (active) node.setAttribute('aria-current', 'page'); else node.removeAttribute('aria-current');
+    });
+    $('current-page-name').textContent = PAGES[page];
+    document.title = `${PAGES[page]} · PlayShelf`;
+    if (updateHistory) history.replaceState(null, '', `${location.pathname}${location.search}#${page}`);
+    if (state.authenticated) {
+      if (page === 'console' && !state.consoleLoaded) loadConsole();
+      if (page === 'sources' && !state.sourcesLoaded) loadSources();
+      if (page === 'storage' && !state.storageLoaded) loadStorage();
+    }
+  }
+
+  async function loadInitial() {
+    loading($('catalog-grid'), '正在读取游戏资源…');
+    loading($('job-list'), '正在读取下载任务…');
+    const results = await Promise.allSettled([loadStatus(), loadJobs(), loadCatalog(), loadSettings()]);
+    const errors = results.filter((r) => r.status === 'rejected').map((r) => errorText(r.reason));
+    if (state.authenticated) showError('connection-error', errors.length ? [...new Set(errors)].join('；') : '');
+  }
+
+  function schedulePoll() {
+    clearTimeout(state.timer);
+    if (state.authenticated) state.timer = setTimeout(poll, 2000);
+  }
+  function scheduleJobsPoll() {
+    clearTimeout(state.jobsTimer);
+    if (state.authenticated) state.jobsTimer = setTimeout(pollJobs, 2000);
+  }
+  async function pollJobs() {
+    if (!state.authenticated) return;
+    if (state.jobsPolling) { scheduleJobsPoll(); return; }
+    const generation = state.sessionSeq;
+    state.jobsPolling = true;
+    try { await loadJobs(); }
+    catch (_) { /* loadJobs exposes the error while retaining the last data. */ }
+    finally { if (state.sessionSeq === generation) { state.jobsPolling = false; scheduleJobsPoll(); } }
+  }
+  async function poll() {
+    if (!state.authenticated) return;
+    if (state.polling) { schedulePoll(); return; }
+    state.polling = true;
+    try {
+      const results = await Promise.allSettled([loadStatus()]);
+      const errors = results.filter((r) => r.status === 'rejected').map((r) => errorText(r.reason));
+      if (state.authenticated) showError('connection-error', errors.length ? `状态同步暂时中断：${[...new Set(errors)].join('；')}` : '');
+      if (state.authenticated) {
+        state.sourcePollTick += 1;
+        if (!state.sourcesLoaded || state.sourcePollTick % 3 === 0) await loadSources(true);
+        if (state.sourceRuns.size) await pollSourceRuns();
+        if (state.page === 'sources' && state.sourcePollTick % 3 === 0) await Promise.allSettled([...state.sourceHistoryOpen].map((id) => loadSourceHistory(id, true)));
+        if (state.sourceCatalogDirty) { state.sourceCatalogDirty = false; await loadCatalog().catch(() => { state.sourceCatalogDirty = true; }); }
+        if (remoteSearchHasWork()) await pollRemoteSearch();
+      }
+    } finally { state.polling = false; schedulePoll(); }
+  }
+
+  async function loadStatus() {
+    try {
+      const data = await api('/api/status', { timeout: 15000 });
+      if (!state.authenticated) return;
+      state.status = data;
+      renderStatus();
+    } catch (error) {
+      setPill('nas-status', 'NAS 未连接', 'bad');
+      throw error;
+    }
+  }
+  function setPill(id, label, status) {
+    const target = $(id);
+    target.replaceChildren(el('span', `status-dot ${status}`), el('span', '', label));
+  }
+  function renderStatus() {
+    const data = state.status || {};
+    const consoleState = data.console || {};
+    const engine = data.engine || {};
+    const ready = consoleState.ready === true;
+    setPill('nas-status', 'NAS 已连接', 'good');
+    setPill('ps5-status', ready ? 'PS5 已就绪' : 'PS5 未就绪', ready ? 'good' : 'warn');
+    $('sidebar-console-state').textContent = ready ? '准备好开始游戏' : '等待主机就绪';
+    $('sidebar-console-address').textContent = consoleState.address || state.settings?.ps5_addr || '尚未设置地址';
+    $('sidebar-console-dot').className = `status-dot ${ready ? 'good' : 'warn'}`;
+    const detail = typeof consoleState.detail === 'string' ? consoleState.detail : (ready ? '连接正常' : '请检查主机与 ps5upload');
+    $('sidebar-console-detail').textContent = detail;
+    $('sidebar-console-detail').title = detail;
+    const statusBox = $('settings-console-status');
+    statusBox.replaceChildren(el('span', `status-dot ${ready ? 'good' : 'warn'}`), el('span', '', detail));
+    $('library-free-space').textContent = bytes(data.storage?.free_bytes);
+    $('settings-free-space').textContent = bytes(data.storage?.free_bytes);
+    $('engine-state').textContent = engine.online ? '运行中' : '未连接';
+    $('engine-state').className = engine.online ? 'online' : 'offline';
+    $('engine-version').textContent = engine.version || '—';
+    const authenticated = data.download?.authenticated === true;
+    $('download-auth-state').textContent = authenticated ? '已授权' : '需要授权';
+    $('download-auth-state').className = authenticated ? 'online' : 'offline';
+    $('last-updated').textContent = `最近同步 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
+  }
+
+  async function loadCatalog() {
+    try {
+      const data = await api('/api/catalog');
+      if (!state.authenticated) return;
+      state.catalog = Array.isArray(data.items) ? data.items : [];
+      state.games = Array.isArray(data.games) ? data.games : [];
+      state.catalogCounts = data.counts || {};
+      state.catalogLoaded = true;
+      renderCatalog();
+      if (state.variantGame && $('game-variants-dialog').open) {
+        const updated = state.games.find((game) => game.id === state.variantGame.id);
+        if (updated) { state.variantGame = updated; renderVariants(); }
+        else $('game-variants-dialog').close();
+      }
+    } catch (error) {
+      empty($('catalog-grid'), '暂时无法读取资源库', errorText(error), 'warning', { text: '重新加载', icon: 'refresh', run: () => loadCatalog().catch((e) => toast(errorText(e), true)) });
+      $('catalog-result-count').textContent = '资源加载失败';
+      throw error;
+    }
+  }
+  function packageFormats(item) {
+    return [...new Set((Array.isArray(item.package_formats) ? item.package_formats : []).filter((format) => ['PKG', 'FPKG'].includes(format)))];
+  }
+  function formatBadge(format, compact = false) {
+    const known = ['PKG', 'FPKG'].includes(format);
+    const badge = el('span', `package-format ${known ? format.toLowerCase() : 'unknown'}${compact ? ' compact' : ''}`, known ? format : '格式待确认');
+    badge.setAttribute('aria-label', known ? `${format} 安装格式` : '资源格式尚未确认');
+    badge.title = known ? '格式依据来源标注，实际文件仍需核验' : '来源尚未明确标注安装格式';
+    return badge;
+  }
+  function addFormatBadges(target, item, compact = false) {
+    const formats = packageFormats(item);
+    if (item.format_status === 'unknown' || !formats.length) target.append(formatBadge('unknown', compact));
+    else for (const format of formats) target.append(formatBadge(format, compact));
+  }
+  function variantMatches(variant, format = state.formatFilter, showUnknown = state.showUnknown) {
+    if (variant.format_status === 'unsupported') return false;
+    if (variant.format_status !== 'supported') return showUnknown && format === 'all';
+    const formats = packageFormats(variant);
+    return formats.length > 0 && (format === 'all' || formats.includes(format));
+  }
+  function gameVariants(game, format = state.formatFilter, showUnknown = state.showUnknown) {
+    return (Array.isArray(game.variants) ? game.variants : []).filter((variant) => variantMatches(variant, format, showUnknown));
+  }
+  function variantSearchText(variant) {
+    return [variant.title, variant.variant_title_id, variant.variant_label, variant.option_label,
+      variant.description, variant.source_name, ...(variant.sources || []).map((source) => source.name), variant.format_label, ...packageFormats(variant)].filter(Boolean).join(' ').toLocaleLowerCase();
+  }
+  function setFormatFilter(value) {
+    state.formatFilter = ['PKG', 'FPKG'].includes(value) ? value : 'all';
+    state.catalogPage = 1;
+    document.querySelectorAll('[data-format]').forEach((control) => {
+      const active = control.dataset.format === state.formatFilter;
+      control.classList.toggle('selected', active); control.setAttribute('aria-pressed', String(active));
+    });
+    renderCatalog();
+  }
+  function showUnknownResources(value) {
+    state.showUnknown = !!value;
+    $('catalog-show-unknown').checked = state.showUnknown;
+    $('variant-show-unknown').checked = state.showUnknown;
+    if (state.showUnknown) { state.variantFormat = 'all'; setFormatFilter('all'); }
+    else { state.catalogPage = 1; renderCatalog(); }
+    state.variantPage = 1;
+    if (state.variantGame && $('game-variants-dialog').open) renderVariants();
+  }
+  function renderCatalog() {
+    const eligible = state.games.filter((game) => gameVariants(game, 'all').length);
+    $('library-resource-count').textContent = String(eligible.length).padStart(2, '0');
+    const query = state.query.trim().toLocaleLowerCase();
+    const items = state.games.filter((game) => {
+      const platformMatches = state.platform === 'all' || platformName(game) === state.platform;
+      const variants = gameVariants(game);
+      const searchable = [game.title, ...(game.title_ids || []), ...variants.map(variantSearchText)].filter(Boolean).join(' ').toLocaleLowerCase();
+      return platformMatches && variants.length > 0 && (!query || searchable.includes(query));
+    });
+    const entries = items.reduce((sum, game) => sum + gameVariants(game).length, 0);
+    const unknown = finite(state.catalogCounts.unknown) || 0;
+    const unsupported = finite(state.catalogCounts.unsupported) || 0;
+    $('catalog-result-count').textContent = `${items.length} 款游戏 · ${entries} 个版本 / 来源入口`;
+    $('catalog-format-note').textContent = `默认只展示 PKG / FPKG 安装入口；${unsupported} 个明确不支持的入口已隐藏${unknown ? `，${unknown} 个入口格式待确认` : ''}。格式标记依据来源标注，实际文件仍需核验。`;
+    const pages = Math.max(1, Math.ceil(items.length / RESOURCE_PAGE_SIZE));
+    state.catalogPage = Math.max(1, Math.min(state.catalogPage, pages));
+    $('catalog-pagination').hidden = pages <= 1;
+    $('catalog-page-label').textContent = `第 ${state.catalogPage} / ${pages} 页 · 每页 ${RESOURCE_PAGE_SIZE} 项`;
+    $('catalog-prev').disabled = state.catalogPage <= 1; $('catalog-next').disabled = state.catalogPage >= pages;
+    if (!items.length) {
+      const hasItems = state.catalog.length || state.games.length;
+      empty($('catalog-grid'), hasItems ? '没有符合当前条件的安装资源' : '把第一款游戏放上书架', hasItems ? '调整名称、平台或格式筛选。未确认格式的入口可以单独显示，再浏览实际文件。' : '添加百度网盘分享，开始建立你的私人游戏资源库。', 'library', !hasItems ? { text: '添加游戏资源', icon: 'plus', run: openAddDialog } : unknown && !state.showUnknown ? { text: '显示待确认资源', icon: 'search', run: () => showUnknownResources(true) } : null);
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    const offset = (state.catalogPage - 1) * RESOURCE_PAGE_SIZE;
+    items.slice(offset, offset + RESOURCE_PAGE_SIZE).forEach((item, index) => {
+      const variants = gameVariants(item);
+      const card = el('article', 'game-card');
+      const cover = el('div', 'game-cover');
+      const src = safeCover(item.cover);
+      const placeholder = () => { const existing = cover.querySelector('img'); if (existing) existing.remove(); cover.append(el('span', 'cover-placeholder', platformName(item) === 'PS4' ? '04' : '05')); };
+      if (src) {
+        const img = el('img');
+        img.src = src;
+        img.alt = `${item.title || '游戏'}封面`;
+        img.loading = 'lazy';
+        img.addEventListener('error', placeholder, { once: true });
+        cover.append(img);
+      } else placeholder();
+      cover.append(el('span', 'platform-badge', platformName(item)), el('span', 'cover-index', `COLLECTION / ${String(offset + index + 1).padStart(2, '0')}`));
+      const body = el('div', 'game-body');
+      body.append(el('h2', 'game-card-title', item.title || '未命名资源'));
+      const formats = el('div', 'game-package-formats'); addFormatBadges(formats, item); formats.append(el('span', 'format-evidence-caption', '来源标注')); body.append(formats);
+      const titleIds = Array.isArray(item.title_ids) ? item.title_ids : [];
+      body.append(el('p', 'game-title-id', titleIds.length === 1 ? titleIds[0] : titleIds.length > 1 ? `${titleIds.length} 个版本编号 · 选择入口查看` : '版本编号以入口及安装包为准'));
+      const sourceNames = Array.isArray(item.source_names) ? item.source_names.filter(Boolean) : [];
+      body.append(el('p', 'game-description grouped-description', `${variants.length} 个可选入口${sourceNames.length ? ` · ${sourceNames.length} 个来源` : ''}。进入后选择版本、格式与网盘分享。`));
+      const meta = el('div', 'game-meta');
+      const sourceTag = el('span', 'tag'); sourceTag.append(icon('cloud'), document.createTextNode('百度网盘'));
+      meta.append(sourceTag, el('span', 'tag', '按游戏归类'));
+      body.append(meta);
+      const actions = el('div', 'game-actions');
+      const browse = button(`选择版本 · ${variants.length} 个入口`, '', () => openVariants(item));
+      browse.append(icon('arrow-right'));
+      browse.setAttribute('aria-label', `选择 ${item.title || '游戏'} 的版本与安装格式，共 ${variants.length} 个入口`);
+      actions.append(browse);
+      body.append(actions); card.append(cover, body); fragment.append(card);
+    });
+    $('catalog-grid').replaceChildren(fragment);
+  }
+
+  function openVariants(game) {
+    state.variantGame = game; state.variantFormat = state.formatFilter; state.variantPage = 1;
+    $('game-variants-title').textContent = game.title || '选择游戏版本';
+    $('variant-show-unknown').checked = state.showUnknown;
+    renderVariants(); $('game-variants-dialog').showModal();
+  }
+  function renderVariants() {
+    const game = state.variantGame;
+    if (!game) return;
+    const variants = gameVariants(game, state.variantFormat);
+    const unknown = finite(game.unknown_count) || 0;
+    const unsupported = finite(game.unsupported_count) || 0;
+    $('game-variants-summary').textContent = `${platformName(game)} · ${(game.variants || []).length} 个来源入口，按版本和格式选择。`;
+    $('game-variants-note').textContent = `显示 ${variants.length} 个入口${unknown ? ` · ${unknown} 个格式待确认` : ''}${unsupported ? ` · 已隐藏 ${unsupported} 个不支持入口` : ''}。`;
+    document.querySelectorAll('[data-variant-format]').forEach((control) => {
+      const active = control.dataset.variantFormat === state.variantFormat;
+      control.classList.toggle('selected', active); control.setAttribute('aria-pressed', String(active));
+    });
+    const list = $('game-variants-list'); list.replaceChildren();
+    const pages = Math.max(1, Math.ceil(variants.length / RESOURCE_PAGE_SIZE));
+    state.variantPage = Math.max(1, Math.min(state.variantPage, pages));
+    $('variant-pagination').hidden = pages <= 1;
+    $('variant-page-label').textContent = `第 ${state.variantPage} / ${pages} 页 · ${variants.length} 个入口`;
+    $('variant-prev').disabled = state.variantPage <= 1; $('variant-next').disabled = state.variantPage >= pages;
+    if (!variants.length) { empty(list, '此筛选下没有安装入口', '尝试其他安装格式，或显示待确认入口后检查网盘实际文件。', 'package'); return; }
+    const offset = (state.variantPage - 1) * RESOURCE_PAGE_SIZE;
+    for (const variant of variants.slice(offset, offset + RESOURCE_PAGE_SIZE)) {
+      const row = el('article', `game-variant${variant.format_status === 'unknown' ? ' unconfirmed' : ''}`);
+      const main = el('div', 'variant-main'); const badges = el('div', 'variant-format-badges'); addFormatBadges(badges, variant); badges.append(el('span', 'format-evidence-caption', '来源标注')); main.append(badges);
+      main.append(el('h3', 'variant-title', variant.variant_label || variant.format_label || '资源入口 · 版本待确认'));
+      const details = el('div', 'variant-details');
+      const sourceNames = [...new Set((variant.sources || []).map((source) => source.name).filter(Boolean))];
+      details.append(el('span', '', sourceNames.length ? sourceNames.join(' / ') : variant.source_name || '手动分享'));
+      details.append(el('span', 'mono', variant.variant_title_id ? `编号 ${variant.variant_title_id}` : '编号待安装包确认'));
+      main.append(details);
+      const delivery = variant.delivery === 'archive' ? '压缩包 / 分卷 · 下载到 NAS 后解压安装包' : variant.delivery === 'file' ? '来源标注为安装包，进入网盘确认实际文件' : '可选原始安装包或压缩分卷，实际文件以网盘列表为准';
+      main.append(el('p', 'variant-delivery', delivery));
+      if (variant.format_note) main.append(el('p', 'variant-format-note', variant.format_note));
+      const actions = el('div', 'variant-actions');
+      const choose = button(variant.format_status === 'unknown' ? '浏览并确认格式' : '选择此入口', 'primary', () => {
+        if (variant.format_status === 'unsupported') return;
+        $('game-variants-dialog').close(); openShare(variant);
+      }, 'arrow-right'); actions.append(choose);
+      const sources = variant.sources?.length ? variant.sources : [{ url: variant.source_url, name: variant.source_name }];
+      const seenUrls = new Set();
+      for (const source of sources) {
+        const href = safeUrl(source.url);
+        if (!href || seenUrls.has(href)) continue;
+        seenUrls.add(href);
+        const link = el('a', 'variant-source-link', sources.length > 1 ? source.name || '查看来源' : '查看来源');
+        link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.append(icon('external')); actions.append(link);
+      }
+      row.append(main, actions); list.append(row);
+    }
+  }
+
+  function openAddDialog() {
+    $('add-resource-form').reset();
+    showError('add-error', '');
+    $('add-dialog').showModal();
+    $('resource-title').focus();
+  }
+  async function addResource(event) {
+    event.preventDefault();
+    const submit = $('add-submit-button');
+    if (submit.disabled) return;
+    const shareUrl = $('resource-share').value.trim();
+    try {
+      const parsed = new URL(shareUrl);
+      if (!['http:', 'https:'].includes(parsed.protocol) || !['pan.baidu.com', 'yun.baidu.com'].includes(parsed.hostname.toLowerCase())) throw new Error('请输入百度网盘分享链接（pan.baidu.com）。');
+    } catch (error) { showError('add-error', error instanceof TypeError ? '分享链接格式不正确。' : errorText(error)); return; }
+    setBusy(submit, true, '正在添加…'); showError('add-error', '');
+    try {
+      await api('/api/catalog', { method: 'POST', body: { title: $('resource-title').value.trim(), share_url: shareUrl, share_pwd: $('resource-password').value.trim(), source_url: $('resource-source').value.trim() } });
+      $('add-dialog').close();
+      await loadCatalog();
+      toast('已添加到资源库。格式未标注的分享可勾选“显示格式待确认的资源”查看。');
+    } catch (error) { showError('add-error', errorText(error)); }
+    finally { setBusy(submit, false); }
+  }
+
+  function openShare(item) {
+    if (state.submittingJob) { toast('正在提交已选任务，请稍候。'); return; }
+    state.browseSeq += 1;
+    state.share = { item, selections: new Map(), path: '', rootPath: null, page: 1, hasMore: false, loading: false };
+    $('share-game-title').textContent = item.title || '游戏资源';
+    if (item.variant_label) $('share-game-title').append(el('span', 'share-variant-label', item.variant_label));
+    if (item.format_status) {
+      const formats = el('span', 'share-source-formats'); addFormatBadges(formats, item, true);
+      formats.append(el('span', 'format-evidence-caption', '来源标注 · 以实际文件为准')); $('share-game-title').append(formats);
+    }
+    $('share-password-label').textContent = item.share_pwd ? `提取码 ${item.share_pwd}` : '未设置提取码';
+    const href = safeUrl(item.share_url);
+    $('share-external-link').hidden = !href;
+    if (href) $('share-external-link').href = href; else $('share-external-link').removeAttribute('href');
+    $('drawer-retention-note').textContent = retainText(state.settings?.retain_hours ?? 24);
+    $('archive-password').value = '';
+    showError('share-error', ''); showError('job-submit-error', '');
+    updateSelection();
+    $('share-dialog').showModal();
+    browseShare(undefined, 1);
+  }
+  async function browseShare(path, page = 1) {
+    const share = state.share;
+    if (!share || share.loading || state.submittingJob) return;
+    const seq = ++state.browseSeq;
+    share.loading = true;
+    updateSelection();
+    showError('share-error', ''); showError('job-submit-error', '');
+    loading($('share-file-list'), '正在读取网盘文件…');
+    $('file-prev-page').disabled = true; $('file-next-page').disabled = true;
+    try {
+      const body = { share_url: share.item.share_url, share_pwd: share.item.share_pwd || '', page };
+      if (path !== undefined) body.path = path;
+      const data = await api('/api/share/browse', { method: 'POST', body, timeout: 60000 });
+      if (state.share !== share || state.browseSeq !== seq || !$('share-dialog').open) return;
+      share.path = data.path ?? path ?? '/';
+      if (share.rootPath === null) share.rootPath = share.path;
+      share.page = finite(data.page) || page;
+      share.hasMore = data.has_more === true;
+      renderBreadcrumbs();
+      renderFiles(Array.isArray(data.items) ? data.items : [], Array.isArray(data.archives) ? data.archives : []);
+      $('file-page-label').textContent = `第 ${share.page} 页`;
+      $('file-prev-page').disabled = share.page <= 1;
+      $('file-next-page').disabled = !share.hasMore;
+    } catch (error) {
+      if (state.share !== share || state.browseSeq !== seq) return;
+      showError('share-error', errorText(error));
+      empty($('share-file-list'), '文件列表暂不可用', '可稍后重试，或在网盘分享页确认提取码与文件状态。', 'cloud', { text: '重试', icon: 'refresh', run: () => browseShare(path, page) });
+    } finally { if (state.share === share) { share.loading = false; updateSelection(); } }
+  }
+  function renderBreadcrumbs() {
+    const share = state.share;
+    const root = String(share.rootPath || '/').replace(/\/$/, '');
+    const current = String(share.path || '/').replace(/\/$/, '');
+    const nav = $('share-breadcrumbs');
+    nav.replaceChildren();
+    const crumb = (label, path) => {
+      if (nav.childElementCount) nav.append(icon('chevron-right'));
+      const b = el('button', '', label); b.type = 'button'; b.addEventListener('click', () => browseShare(path, 1)); nav.append(b);
+    };
+    crumb('分享根目录', share.rootPath || '/');
+    const relative = root && current.startsWith(`${root}/`) ? current.slice(root.length + 1) : !root ? current.replace(/^\//, '') : '';
+    let accumulated = root;
+    relative.split('/').filter(Boolean).forEach((part) => { accumulated += `/${part}`; crumb(part, accumulated); });
+    if (!relative && current !== root && current) crumb(current.split('/').pop() || '当前目录', current);
+  }
+  function isSupported(file) { return !file.is_dir && file.supported === true && /\.(pkg|fpkg)$/i.test(String(file.name || '')); }
+  function isArchiveSelection(file) { return !!file?.archive_group; }
+  function selectionSupported(file) {
+    return !!file && (isArchiveSelection(file) ? file.archive_group.complete === true && !!file.archive_group.first_file : isSupported(file));
+  }
+  function selectionKey(file) {
+    return `${isArchiveSelection(file) ? 'archive' : 'file'}:${String(file.fs_id || file.path || file.name)}`;
+  }
+  function shareSelections(share = state.share) {
+    if (!share) return new Map();
+    if (!(share.selections instanceof Map)) share.selections = new Map();
+    return share.selections;
+  }
+  function selectFile(file, row) {
+    if (state.submittingJob || !state.share || !selectionSupported(file)) return;
+    const selected = shareSelections(); const key = selectionKey(file);
+    if (selected.has(key)) selected.delete(key); else selected.set(key, { key, file, attempt: null });
+    showError('job-submit-error', ''); updateSelection();
+  }
+  function moveSelection(key, offset) {
+    if (!state.share || state.submittingJob) return;
+    const entries = [...shareSelections().entries()]; const index = entries.findIndex(([id]) => id === key); const destination = index + offset;
+    if (index < 0 || destination < 0 || destination >= entries.length) return;
+    [entries[index], entries[destination]] = [entries[destination], entries[index]];
+    state.share.selections = new Map(entries); updateSelection();
+  }
+  function renderSelectionList(entries) {
+    const list = $('share-selection-list'); list.replaceChildren(); list.hidden = !entries.length;
+    entries.forEach((entry, index) => {
+      const file = entry.file; const archive = file.archive_group;
+      const row = el('li', 'share-selection-item'); const info = el('div', 'share-selection-info');
+      info.append(el('strong', '', `${index + 1}. ${archive?.name || file.name}`), el('span', 'share-selection-path', file.path || file.name), el('small', '', archive ? `${archive.files_count || archive.members?.length || 0} 卷 · ${bytes(archive.total_bytes)}` : bytes(file.size)));
+      if (entry.attempt?.uncertain) info.append(el('small', 'share-selection-uncertain', '提交结果待确认，重试时会查询同一任务。'));
+      const actions = el('div', 'share-selection-actions');
+      const up = button('上移', 'text-button', () => moveSelection(entry.key, -1)); up.disabled = index === 0 || state.submittingJob; up.setAttribute('aria-label', `上移 ${archive?.name || file.name}`);
+      const down = button('下移', 'text-button', () => moveSelection(entry.key, 1)); down.disabled = index === entries.length - 1 || state.submittingJob; down.setAttribute('aria-label', `下移 ${archive?.name || file.name}`);
+      const remove = button('移除', 'text-button', () => { if (state.submittingJob) return; shareSelections().delete(entry.key); updateSelection(); }, 'close'); remove.disabled = state.submittingJob; remove.setAttribute('aria-label', `移除 ${archive?.name || file.name}`);
+      actions.append(up, down, remove); row.append(info, actions); list.append(row);
+    });
+  }
+  function renderFiles(items, archives = []) {
+    const target = $('share-file-list'); target.replaceChildren();
+    if (!items.length && !archives.length) { empty(target, '这个文件夹是空的', '返回上一层，或检查资源是否仍在上传。', 'folder'); return; }
+    const members = new Set();
+    if (archives.length) {
+      const groups = el('div', 'archive-groups');
+      groups.append(el('p', 'archive-groups-label', '压缩包与分卷 · 按整组下载'));
+      for (const group of archives) {
+        const first = group.first_file;
+        const count = finite(group.files_count) ?? (Array.isArray(group.members) ? group.members.length : 0);
+        for (const member of Array.isArray(group.members) ? group.members : []) members.add(String(member.fs_id));
+        if (first) members.add(String(first.fs_id));
+        const available = group.complete === true && !!first;
+        const row = el('button', 'file-row archive-row'); row.type = 'button'; row.disabled = !available; row.setAttribute('aria-pressed', 'false');
+        const symbol = el('span', 'file-symbol'); symbol.append(icon('package'));
+        const name = el('span', 'file-row-name', group.name || first?.name || '压缩包');
+        name.append(el('small', available ? '' : 'archive-group-error', available ? `${String(group.kind || '压缩包').toUpperCase()} · 共 ${count} 卷，下载后校验` : group.error || '分卷编号存在缺口，暂不能下载'));
+        if (available) name.append(el('span', 'archive-format-tag', '压缩包 · 解压后确认安装格式'));
+        row.append(symbol, name, el('span', 'file-size', bytes(group.total_bytes)), el('span', 'file-radio'));
+        row.setAttribute('aria-label', `${group.name || '压缩包'}，共 ${count} 卷，${bytes(group.total_bytes)}，${available ? '选择整组下载并解压' : group.error || '暂不能选择'}`);
+        if (available) { const selectedFile = { ...first, archive_group: group }; row.dataset.selectionKey = selectionKey(selectedFile); row.addEventListener('click', () => selectFile(selectedFile, row)); }
+        groups.append(row);
+      }
+      groups.append(el('p', 'archive-groups-note', '下载后会检查压缩包，并提取其中的 PKG / FPKG。若包含多个安装包，需在任务页选择。'));
+      target.append(groups);
+    }
+    const sorted = [...items].sort((a, b) => Number(!!b.is_dir) - Number(!!a.is_dir));
+    for (const file of sorted) {
+      const supported = isSupported(file);
+      const row = el('button', 'file-row'); row.type = 'button';
+      const symbol = el('span', `file-symbol${file.is_dir ? ' folder' : ''}`); symbol.append(icon(file.is_dir ? 'folder' : supported ? 'package' : 'file'));
+      const name = el('span', 'file-row-name', file.name || '未命名文件');
+      if (supported) {
+        const format = /\.fpkg$/i.test(String(file.name)) ? 'FPKG' : 'PKG';
+        const tag = formatBadge(format, true); tag.textContent = `${format} 文件`;
+        tag.title = '按网盘文件扩展名识别；是否为伪装包仍以安装包解析为准';
+        tag.setAttribute('aria-label', `${format} 文件扩展名`); name.append(tag);
+      }
+      if (!file.is_dir && !supported) name.append(el('small', '', members.has(String(file.fs_id)) ? '属于上方压缩包，请选择整组' : '暂不支持此格式'));
+      row.append(symbol, name, el('span', 'file-size', file.is_dir ? '文件夹' : bytes(file.size)));
+      if (file.is_dir) { const arrow = el('span', 'arrow'); arrow.append(icon('chevron-right')); row.append(arrow); row.setAttribute('aria-label', `打开文件夹 ${file.name || ''}`); row.addEventListener('click', () => browseShare(file.path, 1)); }
+      else {
+        row.append(el('span', 'file-radio')); row.disabled = !supported; row.setAttribute('aria-pressed', 'false');
+        row.setAttribute('aria-label', `${file.name || '文件'}，${bytes(file.size)}${supported ? '，选择此安装包' : '，暂不支持'}`);
+        if (supported) { row.dataset.selectionKey = selectionKey(file); row.addEventListener('click', () => selectFile(file, row)); }
+      }
+      target.append(row);
+    }
+    updateSelection();
+  }
+  function updateSelection() {
+    const selections = shareSelections(); const entries = [...selections.values()];
+    const archiveCount = entries.filter(({ file }) => isArchiveSelection(file)).length;
+    const total = entries.reduce((sum, { file }) => sum + (finite(file.archive_group?.total_bytes ?? file.size) || 0), 0);
+    $('file-selection').classList.toggle('has-selection', !!entries.length);
+    $('selected-filename').textContent = entries.length ? `已选择 ${entries.length} 项` : '尚未选择安装包';
+    $('selected-filesize').textContent = entries.length ? `${bytes(total)}${archiveCount ? ` · ${archiveCount} 组压缩包` : ''} · 按下方顺序加入队列` : '可跨目录多选 PKG / FPKG 或整组压缩包';
+    $('share-file-list').querySelectorAll('.file-row').forEach((row) => { const selected = selections.has(row.dataset.selectionKey); row.classList.toggle('selected', selected); if (row.hasAttribute('aria-pressed')) row.setAttribute('aria-pressed', String(selected)); });
+    renderSelectionList(entries);
+    $('selection-clear-button').hidden = !entries.length; $('selection-clear-button').disabled = state.submittingJob;
+    $('archive-password-field').hidden = !archiveCount;
+    $('archive-password').disabled = !archiveCount || state.submittingJob;
+    $('share-selection-note').textContent = entries.length > 1 ? '多项目前仅批量下载，各任务按已选顺序处理；单项安装沿用现有流程。压缩包中若含多个安装包，仍需在任务页选择。' : '选择会跨目录和分页保留；单项可沿用现有下载并安装流程。';
+    const disabled = !entries.length || entries.some(({ file }) => !selectionSupported(file)) || state.share?.loading || state.submittingJob;
+    $('download-only-button').disabled = !!disabled;
+    $('download-install-button').disabled = !!disabled || entries.length > 1;
+    if (!state.submittingJob) {
+      $('download-only-button').replaceChildren(icon('download'), document.createTextNode(entries.length > 1 ? `下载 ${entries.length} 项` : '仅下载'));
+      $('download-install-button').replaceChildren(document.createTextNode('下载并安装'), icon('arrow-right'));
+    }
+  }
+  function newRequestId() {
+    if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+    if (!globalThis.crypto?.getRandomValues) throw new Error('浏览器不支持安全的任务标识，请使用新版浏览器。');
+    const values = new Uint8Array(16); globalThis.crypto.getRandomValues(values); values[6] = (values[6] & 15) | 64; values[8] = (values[8] & 63) | 128;
+    const hex = [...values].map((value) => value.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  function prepareJobRequest(share, entry, mode, password) {
+    const file = entry.file;
+    const body = { share_url: share.item.share_url, share_pwd: share.item.share_pwd || '', file: { fs_id: file.fs_id, path: file.path, name: file.name, size: file.size }, title: share.item.title || file.name, mode, retain_hours: state.settings?.retain_hours ?? 24 };
+    if (isArchiveSelection(file)) { body.archive = true; body.archive_password = password; }
+    const signature = JSON.stringify(body);
+    if (entry.attempt && entry.attempt.signature !== signature && entry.attempt.uncertain) {
+      throw new Error(`${file.archive_group?.name || file.name} 的上次提交结果尚未确认。请保持原模式和解压密码重试，确认后再修改参数。`);
+    }
+    if (!entry.attempt || entry.attempt.signature !== signature) entry.attempt = { requestId: newRequestId(), signature, uncertain: false };
+    return { ...body, request_id: entry.attempt.requestId };
+  }
+  async function createJob(mode) {
+    const share = state.share;
+    const selections = shareSelections(share); const entries = [...selections.values()];
+    if (!share || !entries.length || entries.some(({ file }) => !selectionSupported(file)) || state.submittingJob || share.loading) return;
+    if (!['download', 'download_install'].includes(mode) || (mode === 'download_install' && entries.length > 1)) return;
+    const password = $('archive-password').value;
+    state.submittingJob = true;
+    updateSelection(); showError('job-submit-error', '');
+    const submit = $(mode === 'download' ? 'download-only-button' : 'download-install-button');
+    setBusy(submit, true, '正在创建任务…');
+    let accepted = 0; let failure = null;
+    try {
+      for (const entry of entries) {
+        if (state.share !== share || !state.authenticated) break;
+        let sent = false;
+        try {
+          const body = prepareJobRequest(share, entry, mode, password);
+          submit.textContent = `正在加入队列 ${accepted + 1}/${entries.length}…`;
+          sent = true; entry.attempt.uncertain = true;
+          const result = await api('/api/jobs', { method: 'POST', body, timeout: 60000 });
+          if (!result || result.id === undefined) throw new Error('未收到任务确认，请重试确认同一任务。');
+          entry.attempt.uncertain = false; selections.delete(entry.key); accepted += 1;
+          if (state.share === share) updateSelection();
+        } catch (error) {
+          if (sent && entry.attempt && error.httpStatus >= 400 && error.httpStatus < 500 && error.httpStatus !== 409) entry.attempt.uncertain = false;
+          failure = error; break;
+        }
+      }
+      if (state.share === share && failure) showError('job-submit-error', `${accepted ? `已加入 ${accepted} 项；` : ''}${errorText(failure)} 未确认或尚未提交的项目仍保留，可重试。`);
+      if (accepted) {
+        toast(`${accepted} 项${mode === 'download' ? '下载' : '下载并安装'}任务已加入队列`);
+        if (state.share === share && !selections.size) { $('share-dialog').close(); showPage('jobs'); }
+        try { await loadJobs(true); } catch (_) { toast('任务已提交，任务列表暂时刷新失败，可稍后刷新。', true); }
+      }
+    } finally { state.submittingJob = false; setBusy(submit, false); updateSelection(); }
+  }
+
+  async function loadJobs(force = false) {
+    const generation = state.sessionSeq;
+    if (state.jobsRequest) { await state.jobsRequest; if (force && state.authenticated && state.sessionSeq === generation) renderJobs(); return; }
+    const token = state.token;
+    const request = (async () => {
+      try {
+        const data = await api('/api/jobs', { timeout: 10000 });
+        if (!state.authenticated || state.token !== token || state.sessionSeq !== generation) return;
+        if (!Array.isArray(data.items)) throw new Error('任务列表返回异常，保留上次数据。');
+        const items = data.items; const signature = JSON.stringify(items);
+        state.jobs = items; state.jobsLoaded = true; state.jobsSyncedAt = Date.now(); state.jobsError = '';
+        if (signature !== state.jobsSignature || force) { state.jobsSignature = signature; renderJobs(); }
+        else refreshJobTimes();
+        renderJobsSync();
+      } catch (error) {
+        if (state.authenticated && state.token === token && state.sessionSeq === generation) { state.jobsError = errorText(error); renderJobsSync(); }
+        throw error;
+      }
+    })();
+    state.jobsRequest = request;
+    try { await request; } finally { if (state.jobsRequest === request) state.jobsRequest = null; }
+  }
+  function timeValue(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const date = new Date(typeof value === 'number' && value < 1e12 ? value * 1000 : value);
+    return Number.isNaN(date.getTime()) ? null : date.getTime();
+  }
+  function clockText(value) {
+    const time = timeValue(value);
+    return time === null ? '—' : new Date(time).toLocaleTimeString('zh-CN', { hour12: false });
+  }
+  function renderJobsSync() {
+    const live = $('jobs-live-status');
+    live.replaceChildren(el('span', `status-dot ${state.jobsError ? 'warn' : state.jobsSyncedAt ? 'good' : ''}`), document.createTextNode(state.jobsError ? '任务同步中断' : state.jobsSyncedAt ? `任务已同步 ${clockText(state.jobsSyncedAt)}` : '正在读取任务…'));
+    showError('jobs-sync-error', state.jobsError ? `${state.jobsError} 已保留上次任务数据，后台下载不会因页面同步失败而取消；页面会自动重试。${state.jobsSyncedAt ? ` 最近成功同步 ${clockText(state.jobsSyncedAt)}。` : ''}` : '');
+  }
+  function refreshJobTimes() {
+    $('job-list').querySelectorAll('[data-verification-started]').forEach((node) => {
+      const start = timeValue(node.dataset.verificationStarted);
+      const end = node.dataset.verificationLive === 'true' ? Date.now() : timeValue(node.dataset.verificationEnded);
+      if (start === null || end === null) { node.textContent = ''; return; }
+      const seconds = Math.max(0, Math.floor((end - start) / 1000));
+      const elapsed = seconds >= 3600 ? `${Math.floor(seconds / 3600)}小时 ${Math.floor(seconds % 3600 / 60)}分` : seconds >= 60 ? `${Math.floor(seconds / 60)}分 ${seconds % 60}秒` : `${seconds}秒`;
+      node.textContent = `本次校验已用 ${elapsed}`;
+    });
+  }
+  function currentJobWork(job) {
+    if (TERMINAL.has(job.phase)) return null;
+    if (job.phase === 'queued') {
+      const queued = state.jobs.filter((item) => item.phase === 'queued').slice().reverse();
+      const position = queued.findIndex((item) => item.id === job.id) + 1;
+      const active = state.jobs.find((item) => ['validating', 'transferring_cloud', 'downloading', 'verifying', 'inspecting_archive', 'extracting', 'waiting_console', 'installing'].includes(item.phase));
+      return `排队第 ${Math.max(1, position)} 项${active ? ` · 等待「${active.title || active.filename || '前一任务'}」完成当前处理` : ' · 等待 NAS 处理'}`;
+    }
+    if (job.verification?.state === 'hashing') return job.verification.label || '正在校验 NAS 文件';
+    if (job.phase === 'inspecting_archive') return job.extraction?.state === 'verifying_crc' ? '正在校验完整压缩包' : job.extraction?.state === 'verifying_volumes' ? '正在复核下载分卷' : '正在读取压缩包目录';
+    if (job.phase === 'validating' || job.phase === 'verifying') return '正在检查资源或校验 NAS 文件；等待后台返回实际进度';
+    return PHASES[job.phase] || null;
+  }
+  function makeVerificationProgress(job) {
+    const verification = job.verification;
+    if (!verification || typeof verification !== 'object') return null;
+    const running = verification.state === 'hashing' && !TERMINAL.has(job.phase);
+    const data = progressData(verification);
+    const card = el('section', `job-verification${running ? ' current' : ''}`);
+    const title = el('div', 'job-verification-heading');
+    const states = { hashing: TERMINAL.has(job.phase) ? '校验已停止' : '正在读取', completed: job.phase === 'failed' ? '读取完成，任务失败' : '文件读取完成', failed: '校验失败', cancelled: '校验已取消', interrupted: '校验已中断' };
+    title.append(el('strong', '', verification.label || 'NAS 文件校验'), el('span', '', states[verification.state] || '文件校验'));
+    card.append(title);
+    if (verification.file_name) card.append(el('p', 'job-verification-file', verification.file_name));
+    const stage = makeProgressStage('•', '文件校验 · 读取进度', data, { current: running, idleText: '尚无实际读取进度' });
+    if (running && data.percent === 100) stage.querySelector('.stage-detail').append(document.createTextNode(' · 读取完成，正在确认校验结果'));
+    card.append(stage, el('p', 'job-verification-note', '百分比表示已读取的数据，是否校验通过以任务结果为准。'));
+    const times = el('div', 'job-verification-times');
+    if (timeValue(verification.started_at) !== null) {
+      const elapsed = el('span'); elapsed.setAttribute('data-verification-started', verification.started_at);
+      elapsed.setAttribute('data-verification-live', String(running)); elapsed.setAttribute('data-verification-ended', verification.updated_at || ''); times.append(elapsed);
+    }
+    if (verification.updated_at) times.append(el('span', '', `读取记录更新 ${clockText(verification.updated_at)}`));
+    card.append(times); return card;
+  }
+  function jobGroup(job) { return TERMINAL.has(job.phase) ? 'done' : 'active'; }
+  function progressData(data) {
+    const received = finite(data?.bytes);
+    const total = finite(data?.total_bytes);
+    let percent = finite(data?.percent);
+    if (percent === null && received !== null && total !== null && total > 0) percent = received / total * 100;
+    if (percent !== null) percent = Math.max(0, Math.min(100, percent));
+    return { received, total, percent };
+  }
+  function makeProgressStage(index, label, data, { current = false, done = false, idleText = '等待开始', speed = null } = {}) {
+    const stage = el('div', `progress-stage${current ? ' current' : ''}${done ? ' done' : ''}`);
+    const header = el('div', 'stage-header');
+    const title = el('span', 'stage-title'); title.append(el('span', 'stage-number', done ? '✓' : index), document.createTextNode(label));
+    const display = data.percent === null ? (done ? '已完成' : current ? '进行中' : '—') : `${data.percent.toFixed(1)}%`;
+    header.append(title, el('span', 'stage-value', display));
+    const bar = el('progress', 'progress-track'); bar.max = 100;
+    bar.setAttribute('aria-label', `${label}进度`);
+    if (data.percent !== null) bar.value = data.percent; else if (!current) bar.value = 0;
+    let detail = data.received !== null ? `${bytes(data.received)}${data.total !== null ? ` / ${bytes(data.total)}` : ''}` : (done ? '已完成此阶段' : idleText);
+    if (current && finite(speed) !== null) detail += ` · ${bytes(speed)}/s`;
+    stage.append(header, bar, el('p', 'stage-detail', detail));
+    return stage;
+  }
+  function installationLabel(job) {
+    const data = job.installation || {};
+    if (data.reused === true && job.phase === 'completed') return '已安装，复用并核验';
+    const labels = { pending: '等待主机安装', queued: '等待主机安装', waiting: '等待主机就绪', resolve: '准备安装资源', install: '主机正在安装', installing: '主机正在安装', running: '主机正在安装', transferring: '传输安装包', completed: '安装完成', installed: '安装完成', success: '安装完成', succeeded: '安装完成', failed: '安装失败', error: '安装失败', cancelled: '已取消', not_started: '尚未开始', not_requested: '仅下载，不安装', verify: '核实安装结果', verifying: '核实安装结果', done: '主机处理完成，正在核验', verified: '安装完成（已核验）' };
+    if (job.mode === 'download' && job.phase === 'completed') return '仅下载，文件已就绪';
+    if (job.phase === 'cancelled') return '已取消';
+    if (job.phase === 'waiting_console') return '等待主机上线';
+    if (job.phase === 'ready_to_install') return '等待发起安装';
+    if (data.state) return labels[data.state] || String(data.state);
+    if (job.phase === 'installing') return '等待主机返回安装结果';
+    if (job.phase === 'completed' && job.mode !== 'download') return '安装完成';
+    return '等待前序阶段';
+  }
+  function jobRetry(job) {
+    const retry = job.retry;
+    if (!retry || typeof retry !== 'object') return null;
+    const active = !TERMINAL.has(job.phase) && ['waiting', 'running'].includes(retry.state);
+    const recovered = retry.state === 'recovered' && !['failed', 'interrupted', 'cancelled'].includes(job.phase);
+    const exhausted = retry.state === 'exhausted' && ['failed', 'interrupted'].includes(job.phase);
+    if (!active && !recovered && !exhausted) return null;
+    const attempt = finite(retry.attempt);
+    const maximum = finite(retry.max_attempts);
+    const count = Number.isInteger(attempt) && attempt > 0 && Number.isInteger(maximum) && maximum >= attempt
+      ? `（第 ${attempt}/${maximum} 次）` : '';
+    const exhaustedTitle = Number.isInteger(attempt) && Number.isInteger(maximum) && maximum > 0 && attempt >= maximum
+      ? '自动重试次数已用尽' : '自动重试已停止';
+    const titles = { waiting: '等待自动重试', running: '正在自动重试', recovered: '自动重试成功，已恢复任务', exhausted: exhaustedTitle };
+    return { ...retry, active, count, title: `${titles[retry.state]}${count}` };
+  }
+  function makeRetryNotice(job, retry) {
+    const notice = el('div', `job-retry ${retry.state}`);
+    notice.setAttribute('role', 'status');
+    const title = el('p', 'job-retry-title');
+    title.append(icon(retry.state === 'waiting' ? 'clock' : retry.state === 'recovered' ? 'check' : 'refresh'), el('span', '', retry.title));
+    notice.append(title);
+    if (retry.state === 'waiting') {
+      const timestamp = finite(retry.next_retry_at);
+      const next = timestamp !== null && timestamp > 0 ? new Date(timestamp * 1000) : null;
+      const schedule = next && !Number.isNaN(next.getTime())
+        ? `下次重试：${next.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}`
+        : '等待后台安排下一次重试';
+      notice.append(el('p', 'job-retry-schedule', schedule));
+    }
+    if (retry.active || retry.state === 'exhausted') {
+      notice.append(el('p', 'job-retry-note', job.archive
+        ? '已完成的分卷保留，恢复后继续处理未完成分卷。'
+        : '已完成下载的文件保留，未完成的文件可能重新下载。'));
+    }
+    if (typeof retry.message === 'string' && retry.message && (retry.active || !job.error)) {
+      notice.append(el('p', 'job-retry-message', retry.message));
+    }
+    return notice;
+  }
+  function renderJobs() {
+    const active = state.jobs.filter((j) => !TERMINAL.has(j.phase)).length;
+    $('jobs-active-count').textContent = String(active).padStart(2, '0');
+    $('jobs-completed-count').textContent = String(state.jobs.filter((j) => j.phase === 'completed').length).padStart(2, '0');
+    $('jobs-attention-count').textContent = String(state.jobs.filter((j) => ATTENTION.has(j.phase)).length).padStart(2, '0');
+    $('nav-jobs-count').textContent = String(active); $('nav-jobs-count').hidden = active === 0;
+    const jobs = state.jobs.filter((j) => state.jobFilter === 'all' || jobGroup(j) === state.jobFilter);
+    const list = $('job-list');
+    if (!jobs.length) { empty(list, state.jobs.length ? '这里暂时没有任务' : '还没有下载任务', state.jobs.length ? '选择其他筛选条件查看任务。' : '前往游戏资源库，选择安装包后开始下载。', 'download', state.jobs.length ? null : { text: '浏览资源库', icon: 'library', run: () => showPage('library') }); return; }
+    const focusedKey = document.activeElement?.dataset?.focusKey;
+    const fragment = document.createDocumentFragment();
+    for (const job of jobs) {
+      const retry = jobRetry(job);
+      const waitingRetry = retry?.state === 'waiting';
+      const card = el('article', 'job-card');
+      const header = el('div', 'job-card-header');
+      const symbol = el('span', 'job-package-icon'); symbol.append(icon('package'));
+      const heading = el('div', 'job-header-text'); heading.append(el('h3', '', job.title || job.filename || '下载任务'), el('p', 'job-filename', job.filename || '等待文件信息'));
+      const phaseClass = waitingRetry ? 'waiting' : job.phase === 'completed' ? 'completed' : ['failed', 'interrupted'].includes(job.phase) ? 'failed' : ['ready_to_install', 'waiting_console', 'awaiting_package'].includes(job.phase) ? 'waiting' : !TERMINAL.has(job.phase) ? 'active' : '';
+      const phase = el('span', `job-phase ${phaseClass}`, retry?.active ? retry.title : PHASES[job.phase] || job.phase || '等待状态');
+      header.append(symbol, heading, phase); card.append(header);
+      const work = retry?.active ? retry.title : currentJobWork(job);
+      if (work) { const current = el('p', `job-current-work${job.phase === 'queued' ? ' queued' : ''}`); current.append(icon(job.phase === 'queued' || waitingRetry ? 'clock' : 'info'), el('span', '', work)); card.append(current); }
+      const stages = el('div', `job-progress${job.archive ? ' has-extraction' : ''}`);
+      const transfer = progressData(job.transfer);
+      const download = progressData(job.download);
+      const downloadDone = AFTER_DOWNLOAD.has(job.phase) || download.percent === 100;
+      const transferDone = transfer.percent === 100 || (job.phase === 'completed' && job.mode !== 'download');
+      stages.append(makeProgressStage('1', '百度 → NAS', download, { current: job.phase === 'downloading' && !waitingRetry, done: downloadDone, idleText: waitingRetry ? '等待自动重试' : job.phase === 'transferring_cloud' ? '正在转存网盘资源' : job.phase === 'validating' ? '正在检查资源' : '等待下载', speed: waitingRetry ? null : job.download?.speed_bps }));
+      if (job.archive) {
+        const extracting = job.phase === 'extracting';
+        const inspecting = job.phase === 'inspecting_archive';
+        const verificationState = inspecting || ['failed', 'interrupted', 'cancelled'].includes(job.phase);
+        const verifyingCrc = verificationState && job.extraction?.state === 'verifying_crc';
+        const verifyingVolumes = verificationState && job.extraction?.state === 'verifying_volumes';
+        const showingVerification = inspecting || verifyingCrc || verifyingVolumes;
+        const done = ['ready_to_install', 'waiting_console', 'installing', 'completed'].includes(job.phase) || ['completed', 'extracted', 'done'].includes(job.extraction?.state);
+        const reportedPercent = finite(job.extraction?.percent);
+        const crcPercent = verifyingCrc && reportedPercent !== null && reportedPercent >= 0 && reportedPercent <= 100 ? reportedPercent : null;
+        const extractionData = showingVerification ? { received: null, total: null, percent: crcPercent } : progressData(job.extraction);
+        const extraction = makeProgressStage('2', showingVerification ? 'NAS 校验' : 'NAS 解压', extractionData, { current: extracting || inspecting, done, idleText: job.phase === 'awaiting_package' ? '请先选择压缩包中的安装包' : '等待压缩包下载完成' });
+        if (showingVerification) {
+          const checked = finite(job.extraction?.checked_volumes); const total = finite(job.extraction?.total_volumes);
+          const validCounts = Number.isInteger(checked) && checked >= 0 && Number.isInteger(total) && total > 0 && checked <= total;
+          extraction.querySelector('.stage-value').textContent = verifyingCrc ? crcPercent === null ? '校验中' : `校验 ${crcPercent}%` : verifyingVolumes ? validCounts ? `${checked} / ${total} 卷` : '复核中' : '检查中';
+          extraction.querySelector('.stage-detail').textContent = verifyingCrc ? '测试完整归档，并核对全部分卷；完成后还需复核分卷与解压' : verifyingVolumes ? '归档测试已通过，正在逐卷复核本地 SHA-256；尚未开始解压' : '读取压缩包并检查可用安装包';
+        }
+        if (job.phase === 'awaiting_package') { extraction.querySelector('.stage-value').textContent = '待选择'; extraction.querySelector('.stage-detail').textContent = `发现 ${Array.isArray(job.extraction?.packages) ? job.extraction.packages.length : 0} 个安装包，需选择其中一个`; }
+        stages.append(extraction);
+      }
+      const transferStage = makeProgressStage(job.archive ? '3' : '2', 'NAS → PS5', transfer, { current: job.phase === 'installing' && !transferDone, done: transferDone, idleText: job.mode === 'download' ? '仅下载模式' : '等待传输' });
+      if (job.installation?.reused === true && job.phase === 'completed') {
+        transferStage.querySelector('.stage-value').textContent = '无需传输';
+        transferStage.querySelector('progress').remove();
+        transferStage.querySelector('.stage-detail').textContent = '复用并核验主机上已有安装';
+      }
+      stages.append(transferStage);
+      const install = el('div', `progress-stage${job.phase === 'installing' ? ' current' : ''}${job.phase === 'completed' && job.mode !== 'download' ? ' done' : ''}`);
+      const installHeader = el('div', 'stage-header'); const installTitle = el('span', 'stage-title'); installTitle.append(el('span', 'stage-number', job.phase === 'completed' && job.mode !== 'download' ? '✓' : job.archive ? '4' : '3'), document.createTextNode('PS5 安装')); installHeader.append(installTitle);
+      const installStatus = el('div', `installation-state${job.phase === 'completed' && job.mode !== 'download' ? ' is-complete' : ''}`); installStatus.append(el('span', `status-dot${job.phase === 'installing' ? ' pulse' : job.phase === 'completed' ? ' good' : ''}`), el('span', '', installationLabel(job)));
+      install.append(installHeader, installStatus, el('p', 'stage-detail', '以主机返回的安装结果为准')); stages.append(install); card.append(stages);
+      const verification = makeVerificationProgress(job); if (verification) card.append(verification);
+      const details = el('div', 'job-details');
+      if (job.archive) {
+        const archive = job.archive;
+        const counts = finite(archive.volumes_count);
+        const downloaded = finite(archive.downloaded_volumes);
+        const info = el('p', 'job-archive-info');
+        info.append(icon('package'), el('span', '', `${String(archive.kind || '压缩包').toUpperCase()}${counts !== null ? ` · 已下载 ${downloaded ?? 0} / ${counts} 卷` : ''}${archive.current_volume && (job.phase === 'downloading' || retry?.active) ? ` · 当前 ${archive.current_volume}` : ''}`));
+        details.append(info);
+        if (typeof archive.verification_note === 'string' && archive.verification_note) {
+          const verification = el('p', 'job-verdict job-archive-verification'); verification.append(icon('info'), el('span', '', archive.verification_note)); details.append(verification);
+        }
+        if (job.extraction?.selected_name) details.append(el('p', 'job-extracted-name', `提取安装包：${job.extraction.selected_name}`));
+      }
+      const result = job.installation || {};
+      if (result.verdict) { const verdict = el('p', 'job-verdict'); const verdictLabels = { reused: '已核验并复用主机上已有的安装', installed: '主机已确认安装成功', verified: '安装结果已核验', success: '安装成功', completed: '安装完成', failed: '安装结果未通过核验' }; verdict.append(icon('info'), el('span', '', verdictLabels[result.verdict] || result.verdict)); details.append(verdict); }
+      if (typeof result.verification_note === 'string' && result.verification_note) { const note = el('p', 'job-verdict job-installation-verification'); note.append(icon('info'), el('span', '', result.verification_note)); details.append(note); }
+      if (result.path) { const path = el('div', 'job-path'); path.append(icon('storage')); if (result.medium === 'M.2') path.append(el('span', 'storage-tag', 'M.2')); const pathText = el('span'); pathText.append(el('span', '', '实际安装路径 '), el('code', '', result.path)); path.append(pathText); details.append(path); }
+      if (job.can_cancel === false && !TERMINAL.has(job.phase) && job.phase !== 'ready_to_install') {
+        const note = el('p', 'job-verdict'); note.append(icon('info'), el('span', '', '安装请求已提交，暂不能安全取消；请等待主机结果及核验。')); details.append(note);
+      }
+      if (retry) details.append(makeRetryNotice(job, retry));
+      if (job.error && !retry?.active) details.append(el('p', 'job-error', typeof job.error === 'string' ? job.error : JSON.stringify(job.error)));
+      if (job.cleanup_error || job.cleaned_at || job.cleanup_at) {
+        const cleanup = el('p', `job-cleanup${job.cleanup_error ? ' error' : ''}`); let text;
+        if (job.cleanup_error) text = `文件清理未完成：${job.cleanup_error}`;
+        else if (job.cleaned_at) text = `NAS 安装包已清理 · ${dateText(job.cleaned_at, true)}`;
+        else text = `预计清理 NAS 安装包 · ${dateText(job.cleanup_at)}`;
+        cleanup.append(icon('clock'), el('span', '', text)); details.append(cleanup);
+      }
+      if (details.childElementCount) card.append(details);
+      const footer = el('div', 'job-card-footer'); const meta = el('div', 'job-card-meta'); meta.append(el('span', 'mode-label', job.mode === 'download' ? '仅下载' : '下载并安装'), el('span', '', `创建于 ${dateText(job.created_at, true)}`));
+      if (job.updated_at) meta.append(el('span', '', `状态更新 ${clockText(job.updated_at)}`));
+      const actions = el('div', 'job-card-actions');
+      const addAction = (name, label, style, symbolName) => {
+        const action = button(label, style, () => jobAction(job, name), symbolName); action.dataset.focusKey = `${job.id}:${name}`; action.disabled = state.pendingActions.has(String(job.id)); actions.append(action);
+      };
+      if (job.phase === 'ready_to_install' || (job.phase === 'completed' && job.mode === 'download' && !job.cleaned_at)) addAction('install', '安装到 PS5', 'primary', 'play');
+      if (job.phase === 'awaiting_package') {
+        const select = button('选择安装包', 'primary', () => openPackageChoice(job), 'package'); select.dataset.focusKey = `${job.id}:select-package`; select.disabled = state.pendingActions.has(String(job.id)); actions.append(select);
+      }
+      if (['failed', 'interrupted'].includes(job.phase)) addAction(job.can_recheck === true ? 'recheck' : 'retry', job.can_recheck === true ? '重新核验' : '重试', 'secondary', 'refresh');
+      if (job.archive && job.can_recheck !== true && ['failed', 'interrupted'].includes(job.phase)) {
+        const password = button('修改密码并重试', 'secondary', () => openPasswordRetry(job), 'lock'); password.dataset.focusKey = `${job.id}:password-retry`; password.disabled = state.pendingActions.has(String(job.id)); actions.append(password);
+      }
+      if (job.can_cancel === true) addAction('cancel', '取消', 'secondary', 'close');
+      footer.append(meta, actions); card.append(footer); fragment.append(card);
+    }
+    list.replaceChildren(fragment);
+    refreshJobTimes();
+    if (focusedKey) [...list.querySelectorAll('[data-focus-key]')].find((node) => node.dataset.focusKey === focusedKey)?.focus({ preventScroll: true });
+  }
+  async function jobAction(job, action) {
+    const key = String(job.id);
+    if (state.pendingActions.has(key)) return;
+    state.pendingActions.add(key); renderJobs();
+    try {
+      const updated = await api(`/api/jobs/${encodeURIComponent(key)}/${action}`, { method: 'POST', body: {} });
+      if (updated && updated.id !== undefined) state.jobs = state.jobs.map((item) => String(item.id) === key ? updated : item);
+      toast({ cancel: '已提交取消请求', install: '安装任务已提交', retry: '已重新加入任务队列', recheck: '已提交安装结果核验，沿用已有安装任务' }[action]);
+      await loadJobs(true);
+    } catch (error) { toast(errorText(error), true); }
+    finally { state.pendingActions.delete(key); renderJobs(); }
+  }
+
+  function openPackageChoice(job) {
+    if (state.pendingActions.has(String(job.id)) || state.packageSubmitting) return;
+    state.packageChoice = { jobId: String(job.id), selectedId: null };
+    $('package-choice-title').textContent = '选择压缩包中的安装包';
+    $('package-choice-game').textContent = job.title || job.filename || '下载任务';
+    $('package-choice-note').textContent = job.mode === 'download' ? '只解压你选择的一个 PKG / FPKG，完成后等待你发起安装。' : '只解压你选择的一个 PKG / FPKG，然后继续现有安装任务。其他安装包不会自动安装。';
+    $('package-choice-submit').textContent = job.mode === 'download' ? '解压所选安装包' : '解压并继续安装';
+    $('package-choice-submit').disabled = true;
+    showError('package-choice-error', '');
+    const choices = Array.isArray(job.extraction?.packages) ? job.extraction.packages : [];
+    const list = $('package-choice-list'); list.replaceChildren();
+    if (!choices.length) empty(list, '暂无可选择的安装包', '关闭窗口并刷新任务状态后重试。', 'package');
+    for (const candidate of choices) {
+      const row = el('label', 'package-choice-row');
+      const radio = el('input'); radio.type = 'radio'; radio.name = 'archive-package'; radio.value = String(candidate.id);
+      radio.addEventListener('change', () => { if (state.packageChoice?.jobId !== String(job.id) || state.packageSubmitting) return; state.packageChoice.selectedId = String(candidate.id); $('package-choice-submit').disabled = false; showError('package-choice-error', ''); });
+      const text = el('span'); text.append(el('strong', '', candidate.name || '安装包'), el('small', '', bytes(candidate.size)));
+      row.append(radio, icon('package'), text); list.append(row);
+    }
+    $('package-choice-dialog').showModal();
+  }
+  async function submitPackageChoice(event) {
+    event.preventDefault();
+    const selection = state.packageChoice;
+    if (!selection?.selectedId || state.packageSubmitting || state.pendingActions.has(selection.jobId)) return;
+    const job = state.jobs.find((item) => String(item.id) === selection.jobId);
+    if (!job || job.phase !== 'awaiting_package' || !(job.extraction?.packages || []).some((item) => String(item.id) === selection.selectedId)) { showError('package-choice-error', '任务或候选安装包已变化，请关闭窗口并重新选择。'); return; }
+    state.packageSubmitting = true; state.pendingActions.add(selection.jobId); renderJobs();
+    $('package-choice-list').querySelectorAll('input').forEach((input) => { input.disabled = true; });
+    setBusy($('package-choice-submit'), true, '正在提交…'); showError('package-choice-error', '');
+    try {
+      const updated = await api(`/api/jobs/${encodeURIComponent(selection.jobId)}/select-package`, { method: 'POST', body: { package_id: selection.selectedId } });
+      if (updated?.id !== undefined) state.jobs = state.jobs.map((item) => String(item.id) === selection.jobId ? updated : item);
+      if (state.packageChoice === selection) $('package-choice-dialog').close();
+      toast('已选择安装包，NAS 将继续解压'); await loadJobs(true);
+    } catch (error) { if (state.packageChoice === selection) showError('package-choice-error', errorText(error)); else toast(errorText(error), true); }
+    finally { state.packageSubmitting = false; state.pendingActions.delete(selection.jobId); setBusy($('package-choice-submit'), false); $('package-choice-submit').disabled = !state.packageChoice?.selectedId; $('package-choice-list').querySelectorAll('input').forEach((input) => { input.disabled = false; }); renderJobs(); }
+  }
+  function openPasswordRetry(job) {
+    if (state.pendingActions.has(String(job.id)) || state.passwordRetrySubmitting) return;
+    state.passwordRetryJob = String(job.id);
+    $('archive-retry-game').textContent = job.title || job.filename || '下载任务';
+    $('archive-retry-password').value = '';
+    showError('archive-retry-error', '');
+    $('archive-retry-dialog').showModal(); $('archive-retry-password').focus();
+  }
+  async function submitPasswordRetry(event) {
+    event.preventDefault();
+    const jobId = state.passwordRetryJob;
+    if (!jobId || state.passwordRetrySubmitting || state.pendingActions.has(jobId)) return;
+    const job = state.jobs.find((item) => String(item.id) === jobId);
+    if (!job?.archive || !['failed', 'interrupted'].includes(job.phase)) { showError('archive-retry-error', '任务状态已变化，请关闭窗口后检查任务。'); return; }
+    const password = $('archive-retry-password').value;
+    state.passwordRetrySubmitting = true; state.pendingActions.add(jobId); renderJobs();
+    $('archive-retry-password').disabled = true;
+    setBusy($('archive-retry-submit'), true, '正在提交…'); showError('archive-retry-error', '');
+    try {
+      const updated = await api(`/api/jobs/${encodeURIComponent(jobId)}/retry`, { method: 'POST', body: { archive_password: password } });
+      if (updated?.id !== undefined) state.jobs = state.jobs.map((item) => String(item.id) === jobId ? updated : item);
+      if (state.passwordRetryJob === jobId) $('archive-retry-dialog').close();
+      toast('已更新解压密码，任务重新加入队列'); await loadJobs(true);
+    } catch (error) { if (state.passwordRetryJob === jobId) showError('archive-retry-error', errorText(error)); else toast(errorText(error), true); }
+    finally { state.passwordRetrySubmitting = false; state.pendingActions.delete(jobId); $('archive-retry-password').disabled = false; setBusy($('archive-retry-submit'), false); renderJobs(); }
+  }
+
+  async function loadSettings() {
+    const settings = await api('/api/settings');
+    if (!state.authenticated) return;
+    state.settings = settings;
+    $('ps5-address').value = settings.ps5_addr || '';
+    $('download-root').value = settings.download_root || '';
+    $('retain-hours').value = settings.retain_hours ?? 24;
+    $('download-subdir').value = settings.download_subdir || '';
+    $('auto-cleanup').checked = settings.auto_cleanup !== false;
+    $('console-cleanup-roots').value = (settings.console_cleanup_roots || ['/data/ps5-store']).join('\n');
+    updateRetentionPresets();
+  }
+  function updateRetentionPresets() {
+    const value = $('retain-hours').value;
+    document.querySelectorAll('[data-retention]').forEach((b) => { const active = b.dataset.retention === value; b.classList.toggle('selected', active); b.setAttribute('aria-pressed', String(active)); });
+  }
+  async function saveSettings(event) {
+    event.preventDefault();
+    const save = $('save-settings-button'); if (save.disabled) return;
+    const retention = Number($('retain-hours').value);
+    const feedback = $('settings-feedback'); feedback.classList.remove('error'); feedback.textContent = '';
+    if (!Number.isInteger(retention) || retention < -1) { feedback.classList.add('error'); feedback.textContent = '保留时间需为 −1 或非负整数。'; return; }
+    setBusy(save, true, '正在保存…');
+    try {
+      const updated = await api('/api/settings', { method: 'POST', body: { ps5_addr: $('ps5-address').value.trim(), retain_hours: retention, download_subdir: $('download-subdir').value.trim(), auto_cleanup: $('auto-cleanup').checked, console_cleanup_roots: $('console-cleanup-roots').value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean) } });
+      state.settings = updated;
+      $('ps5-address').value = updated.ps5_addr || '';
+      $('retain-hours').value = updated.retain_hours ?? retention;
+      $('download-root').value = updated.download_root || '';
+      $('download-subdir').value = updated.download_subdir || '';
+      $('auto-cleanup').checked = updated.auto_cleanup !== false;
+      $('console-cleanup-roots').value = (updated.console_cleanup_roots || []).join('\n');
+      state.consoleLoaded = false; state.storageLoaded = false; state.storageSelected.clear();
+      resetConsoleCovers();
+      state.confirmation = null;
+      if ($('confirm-dialog').open) $('confirm-dialog').close();
+      updateRetentionPresets(); feedback.textContent = '设置已保存'; toast('商店设置已保存');
+      loadStatus().catch(() => {});
+    } catch (error) { feedback.classList.add('error'); feedback.textContent = errorText(error); }
+    finally { setBusy(save, false); }
+  }
+
+  function summaryStat(label, value, className = 'storage-summary-stat') {
+    const node = el('div', className); node.append(el('span', '', label), el('strong', '', value)); return node;
+  }
+  function firstValue(object, keys) {
+    for (const key of keys) if (object?.[key] !== undefined && object[key] !== null) return object[key];
+    return null;
+  }
+  function storageLabel(value) {
+    const labels = { m2: 'M.2', internal: '主机内部存储', extended: '扩展存储', usb: 'USB', unknown: '未知', mixed: '多个存储卷' };
+    const name = String(value || '').trim();
+    return labels[name.toLowerCase()] || name || '未知';
+  }
+  function textList(value) {
+    const list = Array.isArray(value) ? value : value ? [value] : [];
+    return list.map((entry) => typeof entry === 'string' ? entry : String(entry?.message || entry?.detail || entry?.error || '')).filter(Boolean);
+  }
+
+  async function loadConsole() {
+    if (state.consoleLoading || !state.authenticated) return;
+    resetConsoleCovers();
+    const coverEpoch = consoleCovers.epoch;
+    state.consoleLoading = true; $('console-refresh-button').disabled = true;
+    showError('console-page-error', '');
+    if (!state.consoleLoaded) loading($('installed-grid'), '正在读取 PS5 游戏条目…');
+    try {
+      const [statusResult, appsResult] = await Promise.allSettled([api('/api/console/status', { timeout: 40000 }), api('/api/console/apps', { timeout: 60000 })]);
+      if (!state.authenticated || coverEpoch !== consoleCovers.epoch) return;
+      const errors = [];
+      if (statusResult.status === 'fulfilled') { state.consoleData = statusResult.value; errors.push(...textList(statusResult.value.errors)); renderConsoleDevice(); }
+      else errors.push(errorText(statusResult.reason));
+      if (appsResult.status === 'fulfilled') {
+        state.installed = Array.isArray(appsResult.value.titles) ? appsResult.value.titles : [];
+        state.installedAddress = String(appsResult.value.address || '');
+        state.consoleLoaded = true;
+        const note = appsResult.value.registration_note || (appsResult.value.registration_complete ? '已读取主机系统登记信息。已登记表示系统数据库中存在此游戏，启动情况请在 PS5 上确认。' : '系统登记信息尚未读取完整。游戏包的磁盘路径与系统登记状态分别展示。');
+        $('installed-note').textContent = note;
+        $('installed-note').hidden = false;
+        if (appsResult.value.incomplete) errors.push('部分主机条目暂未读取完整，请稍后刷新。');
+        if (appsResult.value.registration_error) errors.push(`系统登记核实：${typeof appsResult.value.registration_error === 'string' ? appsResult.value.registration_error : '暂未获取完整结果'}`);
+        renderInstalled();
+      } else {
+        errors.push(errorText(appsResult.reason));
+        if (!state.consoleLoaded) empty($('installed-grid'), '暂时无法读取主机游戏', errorText(appsResult.reason), 'console', { text: '重试', icon: 'refresh', run: loadConsole });
+      }
+      showError('console-page-error', [...new Set(errors)].join('；'));
+    } finally { state.consoleLoading = false; $('console-refresh-button').disabled = false; }
+  }
+  function renderConsoleDevice() {
+    const data = state.consoleData || {};
+    const readiness = data.readiness || {};
+    $('device-console-address').textContent = data.address || state.status?.console?.address || '尚未设置主机';
+    const readinessText = typeof readiness === 'string' ? readiness : firstValue(readiness, ['detail', 'message', 'reason']);
+    $('device-console-detail').textContent = readinessText || (data.ready ? '主机已就绪，可读取游戏与存储状态' : '主机暂未就绪，请检查网络与服务');
+    const facts = $('device-facts'); facts.replaceChildren(summaryStat('连接状态', data.ready ? '已就绪' : '待连接', 'device-fact'));
+    const firmware = firstValue(readiness, ['firmware', 'fw_version', 'system_version']) || firstValue(data, ['firmware', 'system_version']);
+    if (firmware) facts.append(summaryStat('系统版本', firmware, 'device-fact'));
+    facts.append(summaryStat('已识别条目', state.consoleLoaded ? state.installed.length : '—', 'device-fact'));
+    const volumes = Array.isArray(data.volumes) ? data.volumes : Array.isArray(data.volumes?.volumes) ? data.volumes.volumes : [];
+    const grid = $('console-volumes'); grid.replaceChildren();
+    if (!volumes.length) { const note = el('p', 'subtle', '暂未获取主机存储卷信息。'); grid.append(note); return; }
+    volumes.forEach((volume) => {
+      const path = String(firstValue(volume, ['mountpoint', 'mount', 'path', 'root']) || '');
+      const name = storageLabel(firstValue(volume, ['name', 'label', 'storage', 'medium']) || (path.startsWith('/mnt/ext1') ? 'M.2' : path || '主机存储'));
+      const free = firstValue(volume, ['free_bytes', 'available_bytes', 'free', 'available']);
+      const total = firstValue(volume, ['total_bytes', 'size_bytes', 'total', 'size']);
+      const card = el('article', 'volume-card'); const heading = el('div', 'volume-title'); heading.append(icon('storage'), el('span', '', name), el('span', '', '可用空间'));
+      const capacity = el('div', 'volume-size', bytes(free)); capacity.append(el('small', '', finite(total) !== null ? `/ ${bytes(total)}` : '总容量未知'));
+      card.append(heading, capacity);
+      if (finite(free) !== null && finite(total) > 0) { const progress = el('progress'); progress.max = 100; progress.value = Math.max(0, Math.min(100, (Number(total) - Number(free)) / Number(total) * 100)); progress.setAttribute('aria-label', `${name}已使用空间比例`); card.append(progress); }
+      card.append(el('p', 'volume-path', path)); grid.append(card);
+    });
+  }
+  function originLabel(item) {
+    const origin = String(item.origin || item.source || '').toLowerCase();
+    if (item.image_backed) return '挂载镜像';
+    if (origin === 'registered') return '系统登记条目';
+    if (origin === 'pkg') return '主机游戏包';
+    return origin || '主机条目';
+  }
+  function registrationLabel(item) {
+    return item.registration_verified === true ? '系统已登记' : item.registration_verified === false ? '未在系统登记' : '登记状态待核实';
+  }
+  function resetConsoleCovers() {
+    consoleCovers.epoch += 1;
+    consoleCovers.cache.clear(); consoleCovers.targets.clear(); consoleCovers.queue = [];
+  }
+  function showInstalledCover(target, path) {
+    const img = el('img'); img.src = path; img.alt = ''; img.loading = 'lazy'; img.decoding = 'async';
+    img.addEventListener('error', () => { if (target.querySelector('img') === img) target.replaceChildren(icon('console')); }, { once: true });
+    target.replaceChildren(img);
+  }
+  function requestInstalledCover(item, target) {
+    const titleId = String(item.title_id || '');
+    if (!state.authenticated || !state.consoleLoaded || !state.installedAddress || !/^[A-Z0-9]{9}$/.test(titleId)) return;
+    consoleCovers.targets.set(titleId, target);
+    if (consoleCovers.cache.has(titleId)) {
+      const path = consoleCovers.cache.get(titleId);
+      if (path) showInstalledCover(target, path);
+      return;
+    }
+    // null also marks an in-flight/missing icon, so filtering does not repeat requests.
+    consoleCovers.cache.set(titleId, null);
+    consoleCovers.queue.push({ titleId, address: state.installedAddress, epoch: consoleCovers.epoch, token: state.token });
+    pumpConsoleCovers();
+  }
+  function pumpConsoleCovers() {
+    while (state.authenticated && consoleCovers.active < 3 && consoleCovers.queue.length) {
+      const request = consoleCovers.queue.shift();
+      if (request.epoch !== consoleCovers.epoch || request.token !== state.token) continue;
+      consoleCovers.active += 1;
+      api(`/api/console/apps/${request.titleId}/cover`, { timeout: 20000, lockOnUnauthorized: false })
+        .then((data) => {
+          if (!state.authenticated || request.epoch !== consoleCovers.epoch || request.token !== state.token ||
+              request.address !== state.installedAddress || data.address !== request.address) return;
+          const path = safeCover(data.cover);
+          consoleCovers.cache.set(request.titleId, path);
+          const target = consoleCovers.targets.get(request.titleId);
+          if (path && target) showInstalledCover(target, path);
+        })
+        .catch(() => { /* Missing/offline icons keep their placeholder; refresh retries them. */ })
+        .finally(() => { consoleCovers.active -= 1; pumpConsoleCovers(); });
+    }
+  }
+  function renderInstalled() {
+    const query = state.installedQuery.trim().toLocaleLowerCase();
+    const items = state.installed.filter((item) => `${item.title_name || item.title || ''} ${item.title_id || ''}`.toLocaleLowerCase().includes(query));
+    $('installed-count').textContent = `${items.length} 个主机条目 · 与网盘资源目录分开管理`;
+    if (state.consoleData) renderConsoleDevice();
+    const grid = $('installed-grid');
+    consoleCovers.targets.clear();
+    if (!items.length) { empty(grid, query ? '未找到匹配的主机游戏' : '暂未识别到游戏条目', query ? '尝试游戏名称或 Title ID。' : '确认主机服务已运行，然后刷新列表。网盘资源库中的资源不会自动出现在这里。', 'console'); return; }
+    const fragment = document.createDocumentFragment();
+    for (const item of items) {
+      const card = el('article', 'installed-card'); const cover = el('div', 'installed-cover');
+      const coverPath = safeCover(item.cover);
+      if (coverPath) showInstalledCover(cover, coverPath);
+      else if (item.title_id === 'SKID02048') cover.append(el('strong', 'tile-2048', '2048'));
+      else cover.append(icon('console'));
+      if (!safeCover(item.cover)) requestInstalledCover(item, cover);
+      const body = el('div', 'installed-info'); body.append(el('h3', '', item.title_name || item.title || item.title_id || '主机游戏'), el('p', 'installed-id', item.title_id || '编号未知'));
+      const meta = el('div', 'installed-meta'); meta.append(el('span', `tag ${item.registration_verified === true ? 'verified' : ''}`, registrationLabel(item))); if (item.image_backed) meta.append(el('span', 'tag', originLabel(item))); if (item.system) meta.append(el('span', 'tag', '系统条目')); if (item.storage) meta.append(el('span', 'tag', storageLabel(item.storage))); body.append(meta);
+      if (item.path) body.append(el('p', 'installed-path', item.path));
+      const footer = el('div', 'installed-footer'); footer.append(el('span', '', item.can_uninstall ? '可预览卸载' : (item.protection_reason || '受保护条目')));
+      footer.append(button('查看详情', 'secondary', () => openAppDetails(item), 'info'));
+      body.append(footer); card.append(cover, body); fragment.append(card);
+    }
+    grid.replaceChildren(fragment);
+  }
+  async function openAppDetails(item) {
+    const seq = ++state.appDetailSeq;
+    state.appDetail = null; $('app-details-title').textContent = item.title_name || item.title || item.title_id || '游戏详情';
+    $('app-details-uninstall').hidden = true; loading($('app-details-body'), '正在读取实际安装位置…'); $('app-details-dialog').showModal();
+    try {
+      const data = await api(`/api/console/apps/${encodeURIComponent(item.title_id)}`, { timeout: 60000 });
+      if (seq !== state.appDetailSeq || !$('app-details-dialog').open) return;
+      state.appDetail = data;
+      const body = $('app-details-body'); body.replaceChildren();
+      const facts = el('dl', 'app-detail-facts');
+      for (const [label, value] of [['Title ID', data.title_id || item.title_id], ['识别类型', originLabel(data)], ['包体大小', bytes(data.package_bytes)], ['存储位置', data.storage ? storageLabel(data.storage) : '以实际路径为准'], ['系统注册', data.registration_verified === true ? '已核实注册' : data.registration_verified === false ? '未注册' : '尚未核实']]) { const row = el('div'); row.append(el('dt', '', label), el('dd', '', value)); facts.append(row); }
+      body.append(facts);
+      body.append(el('p', 'inventory-note', data.registration_verified === true ? '已在 PS5 系统数据库中确认登记。此状态未包含游戏启动验证，请在主机游戏库中查看。' : data.registration_verified === false ? '主机系统数据库中未找到此游戏登记。发现安装包不代表游戏已出现在主屏幕。' : '系统登记状态尚未核实。此处展示已发现的主机条目和实际文件路径。'));
+      const artifacts = Array.isArray(data.artifacts) ? data.artifacts : [];
+      if (artifacts.length) {
+        body.append(el('h3', 'detail-section-heading', '主机上的实际文件'));
+        const list = el('div', 'artifact-list');
+        artifacts.forEach((entry) => { const row = el('div', 'confirm-target'); row.append(el('strong', '', entry.storage ? storageLabel(entry.storage) : '游戏文件'), el('code', '', entry.path || '路径未知'), el('p', '', bytes(entry.size))); list.append(row); }); body.append(list);
+      } else body.append(el('p', 'subtle', '未读取到对应的实际文件路径。'));
+      if (data.protection_reason) body.append(el('p', 'field-hint', data.protection_reason));
+      $('app-details-uninstall').hidden = data.can_uninstall !== true;
+    } catch (error) { if (seq === state.appDetailSeq) empty($('app-details-body'), '无法读取游戏详情', errorText(error), 'warning'); }
+  }
+
+  function remoteSearchHasWork() {
+    const search = state.remoteSearch;
+    return !!search && (['queued', 'running'].includes(search.status) || state.pendingImports.size > 0 || (search.results || []).some((result) => ['queued', 'importing'].includes(result.import_status)));
+  }
+  async function openRemoteSearch() {
+    $('remote-search-dialog').showModal(); showError('remote-search-error', '');
+    if (!state.sourcesLoaded) { loading($('remote-source-options'), '正在读取可搜索站点…'); await loadSources(true); }
+    if (!$('remote-search-dialog').open) return;
+    renderRemoteSourceOptions(); renderRemoteSearch(); $('remote-search-query').focus();
+  }
+  function renderRemoteSourceOptions() {
+    const sources = state.sources.filter((source) => source.enabled !== false);
+    const container = $('remote-source-options'); container.replaceChildren();
+    if (!state.sourcesLoaded) {
+      container.append(el('p', 'field-error', '暂时无法读取资源站配置。'), button('重新读取', 'secondary', async () => { await loadSources(true); renderRemoteSourceOptions(); }, 'refresh'));
+      return;
+    }
+    if (!state.remoteSelectedSources) state.remoteSelectedSources = new Set(sources.map((source) => String(source.id)));
+    if (!sources.length) { container.append(el('p', 'field-hint', '还没有已启用的资源站。请关闭此窗口，在“资源站”页面配置或启用站点。')); return; }
+    sources.forEach((source) => {
+      const label = el('label', 'checkbox-label'); const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.value = String(source.id); checkbox.checked = state.remoteSelectedSources.has(String(source.id));
+      checkbox.addEventListener('change', () => { if (checkbox.checked) state.remoteSelectedSources.add(String(source.id)); else state.remoteSelectedSources.delete(String(source.id)); });
+      label.append(checkbox, el('span', '', source.name || '资源站')); container.append(label);
+    });
+  }
+  async function startRemoteSearch(event) {
+    event.preventDefault();
+    if (state.remoteSubmitting || remoteSearchHasWork()) return;
+    const query = $('remote-search-query').value.trim();
+    const enabled = new Set(state.sources.filter((source) => source.enabled !== false).map((source) => String(source.id)));
+    const sourceIds = [...(state.remoteSelectedSources || [])].filter((id) => enabled.has(id));
+    if (!query) { showError('remote-search-error', '请输入游戏名称或关键词。'); return; }
+    if (!sourceIds.length) { showError('remote-search-error', '请选择至少一个已启用的资源站。'); return; }
+    state.remoteSubmitting = true; const seq = ++state.remoteSearchSeq;
+    showError('remote-search-error', ''); setBusy($('remote-search-submit'), true, '提交搜索…'); renderRemoteSearch();
+    try {
+      const search = await api('/api/resource-searches', { method: 'POST', body: { query, source_ids: sourceIds } });
+      if (seq !== state.remoteSearchSeq || !state.authenticated) return;
+      if (!search.id) throw new Error('服务器未返回搜索任务编号，请重试。');
+      state.remoteSearch = search; state.remotePage = 1;
+    } catch (error) { showError('remote-search-error', errorText(error)); }
+    finally { state.remoteSubmitting = false; setBusy($('remote-search-submit'), false); renderRemoteSearch(); }
+  }
+  function renderRemoteSearch() {
+    const focusKey = document.activeElement?.dataset?.focusKey;
+    const search = state.remoteSearch; const status = $('remote-search-status'); const sourcesStatus = $('remote-search-source-status');
+    sourcesStatus.replaceChildren();
+    $('remote-pagination').hidden = true;
+    const submit = $('remote-search-submit'); submit.disabled = state.remoteSubmitting || remoteSearchHasWork();
+    if (!search) {
+      status.textContent = state.remoteSubmitting ? '正在创建后台搜索任务…' : '输入关键词，搜索你选择的资源站。';
+      empty($('remote-search-results'), '搜索站点里的游戏', '结果加入资源库后，可继续浏览百度网盘中的实际安装包。', 'search'); return;
+    }
+    const results = Array.isArray(search.results) ? search.results : [];
+    const pages = Math.max(1, Math.ceil(results.length / RESOURCE_PAGE_SIZE));
+    state.remotePage = Math.max(1, Math.min(state.remotePage, pages));
+    $('remote-pagination').hidden = pages <= 1;
+    $('remote-page-label').textContent = `第 ${state.remotePage} / ${pages} 页 · 共 ${results.length} 条`;
+    $('remote-prev').disabled = state.remotePage <= 1; $('remote-next').disabled = state.remotePage >= pages;
+    const labels = { queued: '搜索排队中', running: '正在搜索', completed: '搜索完成', partial: '部分站点完成', failed: '搜索失败', interrupted: '搜索已中断' };
+    const importing = results.filter((result) => ['queued', 'importing'].includes(result.import_status)).length;
+    status.textContent = `“${search.query || ''}” · ${labels[search.status] || search.status} · ${results.length} 条结果${importing ? ` · ${importing} 项正在加入资源库` : ''}`;
+    (Array.isArray(search.sources) ? search.sources : []).forEach((source) => {
+      const row = el('div', 'remote-source-state'); row.append(el('strong', '', source.name || '资源站'), el('span', '', `${labels[source.status] || source.status || '待搜索'}${source.count !== undefined ? ` · ${source.count} 条` : ''}`));
+      if (source.error) row.append(el('p', '', typeof source.error === 'string' ? source.error : '站点暂时不可用')); sourcesStatus.append(row);
+    });
+    if (search.error) showError('remote-search-error', typeof search.error === 'string' ? search.error : '搜索任务发生错误，请查看各站点状态。');
+    const container = $('remote-search-results'); container.replaceChildren();
+    if (!results.length) {
+      if (['queued', 'running'].includes(search.status)) loading(container, 'NAS 正在搜索资源站，结果会陆续显示…');
+      else empty(container, '没有找到结果', search.status === 'failed' ? '请检查站点错误，或稍后再次搜索。' : '尝试缩短关键词、更换名称，或选择其他已启用站点。', 'search');
+      return;
+    }
+    const offset = (state.remotePage - 1) * RESOURCE_PAGE_SIZE;
+    results.slice(offset, offset + RESOURCE_PAGE_SIZE).forEach((result) => {
+      const row = el('article', 'remote-result'); const cover = el('div', 'remote-result-cover'); const coverUrl = safeCover(result.cover);
+      if (coverUrl) { const img = el('img'); img.src = coverUrl; img.alt = ''; img.loading = 'lazy'; img.addEventListener('error', () => cover.replaceChildren(icon('console')), { once: true }); cover.append(img); } else cover.append(icon('console'));
+      const body = el('div', 'remote-result-body'); body.append(el('h3', '', result.title || '未命名资源'));
+      const tags = el('div', 'game-meta'); tags.append(el('span', 'tag', result.source_name || '资源站')); if (result.platform) tags.append(el('span', 'tag', platformName(result))); body.append(tags);
+      const url = safeUrl(result.url);
+      if (url) { const link = el('a', 'remote-result-link', '查看来源文章'); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.append(icon('external')); body.append(link); }
+      if (result.import_error) body.append(el('p', 'field-error', result.import_error));
+      if (result.import_status === 'imported') body.append(el('p', 'remote-import-note', `已加入资源库${result.added_count !== undefined ? ` · ${result.added_count} 个资源入口` : ''}。格式未明确的入口可在资源库勾选“显示格式待确认的资源”。`));
+      const pending = state.pendingImports.has(String(result.id)); const active = ['queued', 'importing'].includes(result.import_status);
+      const label = pending ? '正在提交…' : result.import_status === 'imported' ? '已加入' : result.import_status === 'queued' ? '等待读取详情' : result.import_status === 'importing' ? '正在读取详情' : result.import_status === 'failed' ? '重试加入' : '加入资源库';
+      const add = button(label, result.import_status === 'imported' ? 'secondary' : 'primary', () => importRemoteResult(result), result.import_status === 'imported' ? 'check' : 'plus');
+      add.dataset.focusKey = `remote-import:${result.id}`;
+      add.disabled = pending || active || result.import_status === 'imported' || state.remoteSubmitting;
+      row.append(cover, body, add); container.append(row);
+    });
+    restoreRenderedFocus(container, focusKey);
+  }
+  async function pollRemoteSearch() {
+    if (!state.remoteSearch?.id || state.remotePollBusy || !state.authenticated) return;
+    const seq = state.remoteSearchSeq; const id = String(state.remoteSearch.id);
+    const imported = new Set((state.remoteSearch.results || []).filter((item) => item.import_status === 'imported').map((item) => String(item.id)));
+    state.remotePollBusy = true;
+    try {
+      const updated = await api(`/api/resource-searches/${encodeURIComponent(id)}`, { timeout: 15000 });
+      if (seq !== state.remoteSearchSeq || !state.authenticated) return;
+      state.remoteSearch = updated; showError('remote-search-error', ''); renderRemoteSearch();
+      if ((updated.results || []).some((item) => item.import_status === 'imported' && !imported.has(String(item.id)))) { await loadCatalog(); toast('资源站结果已加入资源库；未标注格式的入口可勾选“显示格式待确认的资源”查看。'); }
+    } catch (error) { showError('remote-search-error', `搜索状态暂未更新：${errorText(error)}`); }
+    finally { state.remotePollBusy = false; }
+  }
+  async function importRemoteResult(result) {
+    const id = String(result.id); const searchId = state.remoteSearch?.id;
+    if (!searchId || state.pendingImports.has(id) || ['queued', 'importing', 'imported'].includes(result.import_status)) return;
+    state.pendingImports.add(id); showError('remote-search-error', ''); renderRemoteSearch();
+    try {
+      const updated = await api(`/api/resource-searches/${encodeURIComponent(searchId)}/results/${encodeURIComponent(id)}/import`, { method: 'POST', body: {} });
+      if (String(state.remoteSearch?.id) !== String(searchId) || !state.authenticated) return;
+      state.remoteSearch.results = (state.remoteSearch.results || []).map((item) => String(item.id) === id ? { ...item, ...updated } : item);
+      if (updated.import_status === 'imported') { await loadCatalog(); toast('已加入资源库；未标注格式的入口可勾选“显示格式待确认的资源”查看。'); }
+      else toast('已提交详情读取，完成后加入资源库');
+    } catch (error) { showError('remote-search-error', errorText(error)); }
+    finally { state.pendingImports.delete(id); renderRemoteSearch(); }
+  }
+
+  function sourceRunActive(run) { return SOURCE_ACTIVE.has(run?.status); }
+  function elapsedText(value) {
+    const seconds = Math.max(0, Math.floor(finite(value) || 0));
+    if (seconds >= 3600) return `${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds % 3600 / 60)} 分`;
+    return seconds >= 60 ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : `${seconds} 秒`;
+  }
+  function sourceScheduleText(source) {
+    if (source.enabled === false) return '站点已停用 · 定时同步停用';
+    const interval = finite(source.sync_interval_hours) || 0;
+    if (!interval) return '仅手动同步';
+    return `每 ${interval} 小时 · ${source.next_sync_at ? `下次 ${dateText(source.next_sync_at)}` : '等待后台安排下一次同步'}`;
+  }
+  function trackSourceRun(sourceId, run) {
+    if (!run?.id) return;
+    const id = String(sourceId); const source = state.sources.find((item) => String(item.id) === id);
+    const previous = source?.last_run;
+    if ((finite(run.items_saved) || 0) > (previous?.id === run.id ? finite(previous.items_saved) || 0 : 0)) state.sourceCatalogDirty = true;
+    if (source && (!previous || previous.id === run.id || sourceRunActive(run))) source.last_run = run;
+    if (sourceRunActive(run)) state.sourceRuns.set(String(run.id), id); else state.sourceRuns.delete(String(run.id));
+    const history = state.sourceHistory.get(id);
+    if (history) {
+      const index = history.findIndex((item) => String(item.id) === String(run.id));
+      if (index >= 0) history[index] = run;
+      else { history.unshift(run); if (history.length > 20) history.pop(); }
+    }
+  }
+  async function loadSources(silent = false) {
+    if (state.sourceLoading || !state.authenticated) return;
+    state.sourceLoading = true;
+    if (!silent) showError('sources-page-error', '');
+    if (!state.sourcesLoaded && !silent) loading($('source-list'), '正在读取资源站配置…');
+    try {
+      const data = await api('/api/sources');
+      if (!state.authenticated) return;
+      const items = Array.isArray(data.items) ? data.items : [];
+      const previous = new Map(state.sources.map((source) => [String(source.id), source.last_run]));
+      state.sources = items; state.sourcesLoaded = true; state.sourceRuns.clear();
+      for (const source of items) {
+        const run = source.last_run; const old = previous.get(String(source.id));
+        if ((finite(run?.items_saved) || 0) > (run?.id === old?.id ? finite(old?.items_saved) || 0 : 0)) state.sourceCatalogDirty = true;
+        if (run) trackSourceRun(source.id, run);
+      }
+      showError('sources-page-error', ''); renderSources();
+    } catch (error) {
+      showError('sources-page-error', `资源站状态暂未更新：${errorText(error)}`);
+      if (!state.sourcesLoaded && !silent) empty($('source-list'), '暂时无法读取资源站', errorText(error), 'globe', { text: '重试', icon: 'refresh', run: () => loadSources() });
+    } finally { state.sourceLoading = false; }
+  }
+  function renderSourceRun(run, source, history = false) {
+    const sync = el('div', `source-sync${history ? ' source-history-run' : ''}`);
+    const heading = el('div', 'source-sync-heading');
+    const mode = run.mode || source.sync_mode || 'limited';
+    heading.append(el('span', '', `${history ? dateText(run.created_at) : '当前 / 最近任务'} · ${mode === 'full' ? '全站资源' : '限定页数'} · ${run.trigger === 'scheduled' ? '定时触发' : '手动触发'}`), el('span', `job-phase ${['queued', 'running'].includes(run.status) ? 'active' : run.status === 'completed' ? 'completed' : ['failed', 'interrupted'].includes(run.status) ? 'failed' : 'waiting'}`, SOURCE_STATUS[run.status] || run.status)); sync.append(heading);
+    const counters = el('div', 'source-counters');
+    for (const [label, value] of [['已读取', run.pages_fetched], ['待处理', run.pages_pending], ['失败', run.pages_failed], ['发现资源', run.items_found], ['保存资源', run.items_saved]]) {
+      const counter = el('div'); counter.append(el('strong', '', finite(value) ?? 0), el('span', '', label)); counters.append(counter);
+    }
+    sync.append(counters);
+    const timing = el('p', 'source-run-timing', `后台已耗时 ${elapsedText(run.elapsed_seconds)}（不含暂停与排队）${finite(run.pages_discovered) !== null ? ` · 已发现 ${run.pages_discovered} 个页面` : ''}`); sync.append(timing);
+    if (run.current_url) { const current = el('p', 'source-current-url'); current.append(el('span', '', run.status === 'paused' ? '暂停位置' : run.status === 'running' ? '正在处理' : '最近处理'), el('code', '', run.current_url)); sync.append(current); }
+    if (sourceRunActive(run)) sync.append(el('p', 'source-background-note', run.status === 'paused' ? '任务已保存在 NAS，继续后从已保存进度接着扫描；暂停期间不会新建同站定时任务。' : '扫描范围随发现的链接增长，因此不显示总百分比。关闭网页后，NAS 会继续运行。'));
+    if (run.stop_reason) sync.append(el('p', 'source-background-note', `停止原因：${run.stop_reason}`));
+    if (run.incomplete && !sourceRunActive(run)) sync.append(el('p', 'source-background-note', '本次扫描未覆盖全部发现的页面，已保存资源仍然保留。'));
+    const messages = [...(Array.isArray(run.errors) ? run.errors : []).map((error) => `${error.status_code ? `${error.status_code} · ` : ''}${error.message || ''}${error.url ? `（${error.url}）` : ''}`), ...textList(run.warnings)];
+    if (messages.length) { const errors = el('div', 'source-sync-errors'); messages.slice(0, history ? 3 : 8).forEach((message) => errors.append(el('p', '', message))); const shown = history ? 3 : 8; if (messages.length > shown) errors.append(el('p', '', `另有 ${messages.length - shown} 条记录`)); sync.append(errors); }
+    if (sourceRunActive(run)) {
+      const actions = el('div', 'source-run-actions'); const pending = state.pendingSources.has(String(source.id));
+      const nextAction = run.status === 'paused' ? 'resume' : 'pause';
+      const control = button(nextAction === 'resume' ? '继续同步' : '暂停同步', 'secondary', () => runSourceControl(source, run, nextAction), nextAction === 'resume' ? 'refresh' : 'clock'); control.disabled = pending;
+      const cancel = button('取消任务', 'danger', () => confirmCancelSourceRun(source, run), 'close'); cancel.disabled = pending;
+      control.dataset.focusKey = `run:${run.id}:${history}:${nextAction}`; cancel.dataset.focusKey = `run:${run.id}:${history}:cancel`;
+      actions.append(control, cancel); sync.append(actions);
+    }
+    return sync;
+  }
+  function renderSourceHistory(source) {
+    const id = String(source.id); const wrap = el('div', 'source-history'); const open = state.sourceHistoryOpen.has(id);
+    const toggle = button(open ? '收起同步历史' : '查看同步历史（最近 20 次）', 'text-button', async () => {
+      if (state.sourceHistoryOpen.has(id)) state.sourceHistoryOpen.delete(id);
+      else { state.sourceHistoryOpen.add(id); if (!state.sourceHistory.has(id)) loadSourceHistory(id); }
+      renderSources();
+    }, open ? 'chevron-up' : 'chevron-down');
+    toggle.setAttribute('aria-expanded', String(open)); toggle.dataset.sourceAction = 'history'; toggle.dataset.sourceId = id; wrap.append(toggle);
+    toggle.dataset.focusKey = `source:${id}:history`;
+    if (open) {
+      const content = el('div', 'source-history-content');
+      if (state.sourceHistoryErrors.has(id)) { const error = el('div', 'notice error-notice', state.sourceHistoryErrors.get(id)); error.append(button('重试', 'text-button', () => loadSourceHistory(id), 'refresh')); content.append(error); }
+      const history = state.sourceHistory.get(id);
+      if (!history && state.sourceHistoryLoading.has(id)) loading(content, '正在读取同步历史…');
+      else if (history?.length) history.slice(0, 20).forEach((run) => content.append(renderSourceRun(run, source, true)));
+      else if (!state.sourceHistoryErrors.has(id)) content.append(el('p', 'source-background-note', '暂无同步历史。此处记录资源站扫描，与游戏下载任务分开。'));
+      wrap.append(content);
+    }
+    return wrap;
+  }
+  async function loadSourceHistory(sourceId, silent = false) {
+    const id = String(sourceId); if (state.sourceHistoryLoading.has(id) || !state.authenticated) return;
+    state.sourceHistoryLoading.add(id); state.sourceHistoryErrors.delete(id);
+    if (!silent) renderSources();
+    try {
+      const result = await api(`/api/source-runs?source_id=${encodeURIComponent(id)}`);
+      if (!state.authenticated) return;
+      state.sourceHistory.set(id, (Array.isArray(result.items) ? result.items : []).slice(0, 20));
+    } catch (error) { state.sourceHistoryErrors.set(id, errorText(error)); }
+    finally { state.sourceHistoryLoading.delete(id); if (state.authenticated) renderSources(); }
+  }
+  function renderSources() {
+    const target = $('source-list');
+    const focusKey = document.activeElement?.dataset?.focusKey;
+    if (!state.sources.length) { empty(target, '连接第一个资源站', '添加资源入口，选择全站或限定页数同步。任务在 NAS 后台执行，不会自动下载游戏。', 'globe', { text: '配置资源站', icon: 'plus', run: () => openSourceDialog() }); return; }
+    const fragment = document.createDocumentFragment();
+    for (const source of state.sources) {
+      const card = el('article', 'source-card'); const header = el('div', 'source-card-heading'); const symbol = el('span', 'source-icon'); symbol.append(icon('globe'));
+      const title = el('div', 'source-card-title'); title.append(el('h2', '', source.name || '资源站'));
+      (source.seed_urls || []).forEach((url) => title.append(el('p', 'source-url', url)));
+      header.append(symbol, title, el('span', `job-phase ${source.enabled !== false ? 'completed' : ''}`, source.enabled !== false ? '已启用' : '已停用')); card.append(header);
+      const tags = el('div', 'source-config-tags'); tags.append(el('span', 'tag', '仅百度网盘'), el('span', 'tag', source.sync_mode === 'full' ? '全站资源 · 后台扫描' : `最多 ${source.max_pages ?? 3} 页 · 跟进 ${source.max_depth ?? 1} 层`), el('span', 'tag', source.qr_enabled ? '二维码识别开启' : '直接链接识别')); card.append(tags);
+      card.append(el('p', 'source-schedule', sourceScheduleText(source)));
+      const run = source.last_run; if (run) card.append(renderSourceRun(run, source));
+      const footer = el('div', 'source-card-footer');
+      footer.append(el('span', 'subtle', run?.status === 'paused' ? '任务已暂停；删除站点前请先取消任务。' : run ? `最近同步 ${dateText(run.finished_at || run.created_at, true)}` : '尚未同步 · 访问失败会保留已有资源'));
+      const actions = el('div', 'source-actions'); const pending = state.pendingSources.has(String(source.id)); const active = sourceRunActive(run);
+      const edit = button('配置', 'secondary', () => openSourceDialog(source), 'settings'); edit.disabled = pending || active;
+      const toggle = button(source.enabled !== false ? '停用' : '启用', 'secondary', () => updateSourceEnabled(source), source.enabled !== false ? 'close' : 'check'); toggle.disabled = pending || active;
+      const sync = button(active ? run.status === 'paused' ? '任务已暂停' : '同步进行中' : '立即同步', 'primary', () => syncSource(source), 'refresh'); sync.disabled = pending || active || source.enabled === false;
+      const remove = button('删除站点', 'danger', () => confirmDeleteSource(source), 'trash'); remove.disabled = pending || active;
+      [[edit, 'edit'], [toggle, 'toggle'], [sync, 'sync'], [remove, 'delete']].forEach(([element, action]) => { element.dataset.focusKey = `source:${source.id}:${action}`; });
+      if (active) remove.title = '请先完成或取消同步任务，再删除站点配置';
+      actions.append(edit, toggle, remove, sync); footer.append(actions); card.append(footer, renderSourceHistory(source)); fragment.append(card);
+    }
+    target.replaceChildren(fragment);
+    restoreRenderedFocus(target, focusKey);
+  }
+  function openSourceDialog(source = null) {
+    state.editingSource = source;
+    $('source-dialog-title').textContent = source ? '编辑资源站' : '配置资源站';
+    $('source-name').value = source?.name || '';
+    $('source-url').value = (source?.seed_urls || []).join('\n');
+    $('source-max-pages').value = source?.max_pages ?? 3;
+    $('source-max-depth').value = source?.max_depth ?? 1;
+    $('source-sync-mode').value = source?.sync_mode || 'limited';
+    $('source-sync-interval').value = String(source?.sync_interval_hours || 0);
+    $('source-enabled').checked = source?.enabled !== false;
+    $('source-qr-enabled').checked = source?.qr_enabled !== false;
+    updateSourceMode(); updateSourceScheduleHint();
+    showError('source-form-error', ''); $('source-dialog').showModal(); $('source-name').focus();
+  }
+  function updateSourceMode() {
+    const full = $('source-sync-mode').value === 'full';
+    $('source-limit-fields').hidden = full;
+    $('source-max-pages').disabled = full; $('source-max-depth').disabled = full;
+    $('source-mode-hint').textContent = full ? '扫描相关资源分类及分页，关闭网页继续运行。已发现的详情页会在后台依次解析。' : '按设定的页数与跟进层数扫描。关闭网页后，NAS 仍会继续运行。';
+  }
+  function updateSourceScheduleHint() {
+    const interval = Number($('source-sync-interval').value); const source = state.editingSource;
+    $('source-next-sync').textContent = !$('source-enabled').checked ? '站点停用时不执行定时同步。' : !interval ? '当前仅手动触发同步。' : source && Number(source.sync_interval_hours) === interval && source.next_sync_at ? `当前计划：${dateText(source.next_sync_at)}；保存后以服务器计划为准。` : '保存后，服务器会计算并展示下一次同步时间。';
+  }
+  async function saveSource(event) {
+    event.preventDefault(); const save = $('source-save-button'); if (save.disabled) return;
+    const urls = $('source-url').value.split(/\s+/).filter(Boolean);
+    try {
+      if (!urls.length) throw new Error('请填写至少一个资源入口地址。');
+      const parsed = urls.map((value) => new URL(value));
+      if (parsed.some((url) => !['http:', 'https:'].includes(url.protocol))) throw new Error('资源入口只支持 HTTP 或 HTTPS 地址。');
+      if (new Set(parsed.map((url) => url.hostname.toLowerCase())).size > 1) throw new Error('同一资源站的所有入口必须属于同一个网站域名。');
+    } catch (error) { showError('source-form-error', error instanceof TypeError ? '请检查资源入口的网址格式。' : errorText(error)); return; }
+    const payload = { name: $('source-name').value.trim(), seed_urls: urls, enabled: $('source-enabled').checked, sync_mode: $('source-sync-mode').value, sync_interval_hours: Number($('source-sync-interval').value), qr_enabled: $('source-qr-enabled').checked };
+    if (payload.sync_mode === 'limited') {
+      payload.max_pages = Number($('source-max-pages').value); payload.max_depth = Number($('source-max-depth').value);
+      if (!Number.isInteger(payload.max_pages) || payload.max_pages < 1 || payload.max_pages > 5000 || !Number.isInteger(payload.max_depth) || payload.max_depth < 0 || payload.max_depth > 100) { showError('source-form-error', '页数需为 1–5000，跟进层数需为 0–100 的整数。'); return; }
+    }
+    setBusy(save, true, '正在保存…'); showError('source-form-error', '');
+    try {
+      await api(state.editingSource ? `/api/sources/${encodeURIComponent(state.editingSource.id)}/update` : '/api/sources', { method: 'POST', body: payload });
+      $('source-dialog').close(); toast('资源站配置已保存'); await loadSources();
+    } catch (error) { showError('source-form-error', errorText(error)); }
+    finally { setBusy(save, false); }
+  }
+  async function updateSourceEnabled(source) {
+    const id = String(source.id); if (state.pendingSources.has(id)) return;
+    state.pendingSources.add(id); renderSources();
+    try { await api(`/api/sources/${encodeURIComponent(id)}/update`, { method: 'POST', body: { enabled: source.enabled === false } }); await loadSources(); toast(source.enabled === false ? '资源站已启用' : '资源站已停用'); }
+    catch (error) { toast(errorText(error), true); }
+    finally { state.pendingSources.delete(id); renderSources(); }
+  }
+  function confirmDeleteSource(source) {
+    const id = String(source.id);
+    if (state.pendingSources.has(id) || sourceRunActive(source.last_run)) return;
+    openConfirmation({
+      title: '删除资源站配置',
+      intro: `确认删除“${source.name || '资源站'}”的配置？已有游戏资源、封面缓存和下载任务会保留。`,
+      preview: { entries: [{ name: source.name || '资源站', path: (source.seed_urls || []).join('\n') }] },
+      notice: '删除后，此站点不再出现在资源站列表中。如需再次同步，可以重新添加站点。',
+      errorInstruction: '请关闭此窗口，刷新站点状态后重新确认。',
+      submitLabel: '确认删除站点',
+      execute: async () => {
+        state.pendingSources.add(id); renderSources();
+        try {
+          const result = await api(`/api/sources/${encodeURIComponent(id)}/delete`, { method: 'POST', body: {} });
+          return { ...result, ok: result.deleted === true };
+        } finally { state.pendingSources.delete(id); renderSources(); }
+      },
+      onSuccess: async () => {
+        for (const [runId, sourceId] of state.sourceRuns) if (String(sourceId) === id) state.sourceRuns.delete(runId);
+        state.sourceHistory.delete(id); state.sourceHistoryOpen.delete(id); state.sourceHistoryErrors.delete(id);
+        if (String(state.editingSource?.id) === id) { if ($('source-dialog').open) $('source-dialog').close(); state.editingSource = null; }
+        state.sources = state.sources.filter((item) => String(item.id) !== id); renderSources();
+        toast('资源站已删除，已有资源和下载任务已保留'); await loadSources();
+      },
+    });
+  }
+  async function syncSource(source) {
+    const id = String(source.id); if (state.pendingSources.has(id)) return;
+    state.pendingSources.add(id); renderSources();
+    try {
+      const run = await api(`/api/sources/${encodeURIComponent(id)}/sync`, { method: 'POST', body: {} });
+      trackSourceRun(id, run);
+      toast('后台同步已提交，关闭网页后会继续运行');
+      if (!sourceRunActive(run)) await loadCatalog();
+    } catch (error) { toast(errorText(error), true); }
+    finally { state.pendingSources.delete(id); renderSources(); }
+  }
+  async function pollSourceRuns() {
+    const results = await Promise.allSettled([...state.sourceRuns].map(async ([runId, sourceId]) => {
+      const run = await api(`/api/source-runs/${encodeURIComponent(runId)}`, { timeout: 12000 });
+      if (!state.authenticated) return;
+      trackSourceRun(sourceId, run);
+    }));
+    const errors = results.filter((result) => result.status === 'rejected').map((result) => errorText(result.reason));
+    if (errors.length) showError('sources-page-error', `任务进度暂未更新：${[...new Set(errors)].join('；')}`);
+    if (state.authenticated && state.sourcesLoaded) renderSources();
+  }
+  async function sourceRunAction(source, run, action) {
+    const id = String(source.id);
+    if (state.pendingSources.has(id)) throw new Error('站点操作正在进行，请稍后重试。');
+    state.pendingSources.add(id); renderSources();
+    try {
+      const updated = await api(`/api/source-runs/${encodeURIComponent(run.id)}/${action}`, { method: 'POST', body: {} });
+      trackSourceRun(id, updated); return updated;
+    } finally { state.pendingSources.delete(id); renderSources(); }
+  }
+  async function runSourceControl(source, run, action) {
+    try { await sourceRunAction(source, run, action); toast(action === 'pause' ? '任务已暂停，当前页面请求结束后保存进度' : '任务已继续，从保存进度接着扫描'); }
+    catch (error) { toast(errorText(error), true); }
+  }
+  function confirmCancelSourceRun(source, run) {
+    if (!sourceRunActive(run) || state.pendingSources.has(String(source.id))) return;
+    openConfirmation({ title: '取消资源站同步', intro: `停止“${source.name || '资源站'}”的这次同步？已保存的资源、封面和游戏下载任务会保留。`,
+      preview: { entries: [{ name: source.name || '资源站', path: run.current_url || (source.seed_urls || []).join('\n') }] },
+      notice: '当前页面请求结束后停止扫描。此操作仅取消本次任务，站点的后续定时同步计划仍然保留。',
+      errorInstruction: '请关闭窗口，刷新任务状态后重新确认。', submitLabel: '确认取消同步',
+      execute: async () => { const updated = await sourceRunAction(source, run, 'cancel'); return { ...updated, ok: updated.status === 'cancelled' }; },
+      onSuccess: async () => { toast('本次同步已取消，已保存资源保留'); await loadSources(true); },
+    });
+  }
+
+  function setStorageTab(tab) {
+    if (!['nas', 'ps5'].includes(tab)) return;
+    state.storageTab = tab; state.storageLoaded = false; state.storageData = null; state.storageSelected.clear();
+    document.querySelectorAll('[data-storage-tab]').forEach((b) => { const active = b.dataset.storageTab === tab; b.classList.toggle('selected', active); b.setAttribute('aria-pressed', String(active)); });
+    $('nas-cache-options').hidden = tab !== 'nas'; $('ps5-file-options').hidden = tab !== 'ps5';
+    $('storage-select-all').hidden = tab === 'ps5';
+    loadStorage();
+  }
+  async function loadStorage(path, append = false) {
+    if (!state.authenticated) return;
+    const tab = state.storageTab; const seq = ++state.storageSeq;
+    const targetPath = path === undefined ? state.storagePaths[tab] : path;
+    state.storageLoading = true; $('storage-refresh-button').disabled = true; $('storage-more-button').disabled = true;
+    showError('storage-page-error', '');
+    if (!append) { state.storageSelected.clear(); loading($('storage-file-list'), tab === 'nas' ? '正在读取 NAS 缓存…' : '正在读取 PS5 文件…'); }
+    updateStorageSelection();
+    const offset = append ? state.storageData?.next_offset || 0 : 0;
+    try {
+      const url = tab === 'nas' ? `/api/cache?path=${encodeURIComponent(targetPath || '')}` : `/api/console/files?path=${encodeURIComponent(targetPath || '/data')}&offset=${offset}&limit=128`;
+      const data = await api(url, { timeout: 60000 });
+      if (seq !== state.storageSeq || !state.authenticated) return;
+      if (append && state.storageData) data.entries = [...(state.storageData.entries || []), ...(data.entries || [])];
+      state.storageData = data; state.storagePaths[tab] = data.path ?? targetPath; state.storageLoaded = true;
+      renderStorage();
+    } catch (error) {
+      if (seq !== state.storageSeq) return;
+      showError('storage-page-error', errorText(error));
+      if (!append) empty($('storage-file-list'), '目录暂不可用', errorText(error), 'folder', { text: '重试', icon: 'refresh', run: () => loadStorage(targetPath) });
+    } finally { if (seq === state.storageSeq) { state.storageLoading = false; $('storage-refresh-button').disabled = false; $('storage-more-button').disabled = false; updateStorageSelection(); } }
+  }
+  function directoryEntry(entry) { return entry.is_dir === true || entry.is_dir === 1 || ['dir', 'directory', 'folder'].includes(String(entry.kind || '').toLowerCase()); }
+  function renderStorage() {
+    const data = state.storageData || {}; const nas = state.storageTab === 'nas'; const entries = Array.isArray(data.entries) ? data.entries : [];
+    const summary = $('storage-summary'); const title = el('div', 'storage-summary-title');
+    title.append(el('h2', '', nas ? 'NAS 下载缓存' : 'PS5 文件目录'), el('p', '', nas ? data.root || '下载根目录' : data.path || '/data')); summary.replaceChildren(title);
+    if (nas) {
+      summary.append(summaryStat('可用空间', bytes(data.usage?.free_bytes)), summaryStat('总容量', bytes(data.usage?.total_bytes)));
+      const settings = data.settings || state.settings || {};
+      $('cache-retention-summary').textContent = settings.auto_cleanup === false ? '自动清理已关闭，可在此手动预览并清理缓存。' : retainText(settings.retain_hours ?? 24);
+      $('storage-footnote').textContent = data.notice || '活跃任务、待核实安装结果和引擎使用中的文件会被保护。清理前请核对预览中的路径。';
+    } else {
+      summary.append(summaryStat('已读取项目', entries.length));
+      $('ps5-file-path').value = data.path || '/data';
+      const roots = Array.isArray(data.roots) ? data.roots : [];
+      $('ps5-root-shortcuts').replaceChildren(...roots.map((root) => { const path = typeof root === 'string' ? root : root.path; const b = el('button', '', path); b.type = 'button'; b.addEventListener('click', () => loadStorage(path)); return b; }));
+      const cleanupRoots = Array.isArray(data.cleanup_roots) ? data.cleanup_roots.join('、') : '/data/ps5-store';
+      $('storage-footnote').textContent = `主机清理仅限 ${cleanupRoots} 下的普通文件或空目录，一次选择一项。游戏包请从“主机游戏”预览卸载，不做目录递归删除。`;
+    }
+    renderStorageBreadcrumbs(data.path || '', nas);
+    const hasMore = !nas && data.next_offset !== null && data.next_offset !== undefined;
+    $('storage-item-count').textContent = `${entries.length} 项${hasMore ? ' · 后面还有文件' : ''}`;
+    $('storage-load-more').hidden = !hasMore;
+    const list = $('storage-file-list'); list.replaceChildren();
+    if (!entries.length) empty(list, '这个目录是空的', nas ? '新的下载任务会把文件保存在下载目录中。' : '可以选择其他主机目录继续浏览。', 'folder');
+    for (const entry of entries) {
+      const isDir = directoryEntry(entry); const path = String(entry.path || ''); const row = el('div', 'storage-file-row'); row.classList.toggle('selected', state.storageSelected.has(path));
+      const nameCell = el('div', 'storage-name-cell'); const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.checked = state.storageSelected.has(path); checkbox.disabled = entry.can_delete !== true; checkbox.setAttribute('aria-label', `选择清理 ${entry.name || path}`);
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked) { if (!nas) state.storageSelected.clear(); state.storageSelected.set(path, entry); } else state.storageSelected.delete(path);
+        renderStorage();
+      });
+      nameCell.append(checkbox, icon(isDir ? 'folder' : 'file')); const nameText = el('div');
+      if (isDir) { const link = el('button', '', entry.name || path || '文件夹'); link.type = 'button'; link.addEventListener('click', () => loadStorage(path)); nameText.append(link); }
+      else nameText.append(el('span', 'storage-entry-name', entry.name || path || '文件'));
+      const detail = nas ? (entry.job_id ? `任务 ${entry.job_id}` : entry.managed ? '商店管理的缓存' : '普通缓存文件') : path;
+      if (detail) nameText.append(el('p', 'storage-entry-detail', detail)); nameCell.append(nameText);
+      row.append(nameCell, el('span', 'storage-file-size', isDir && finite(entry.size) === null ? '目录' : bytes(entry.size)));
+      const status = entry.can_delete === true ? (entry.phase ? PHASES[entry.phase] || entry.phase : isDir ? '可预览清理' : '可清理') : entry.blocked_reason || (isDir ? '保护目录，可进入浏览' : '受保护文件');
+      row.append(el('span', `storage-file-state${entry.can_delete === true ? '' : ' protected'}`, status)); list.append(row);
+    }
+    updateStorageSelection();
+  }
+  function renderStorageBreadcrumbs(path, nas) {
+    const nav = $('storage-breadcrumbs'); nav.replaceChildren();
+    const add = (name, target) => { if (nav.childElementCount) nav.append(icon('chevron-right')); const b = el('button', '', name); b.type = 'button'; b.addEventListener('click', () => loadStorage(target)); nav.append(b); };
+    if (nas) {
+      add('下载根目录', ''); let accumulated = '';
+      String(path).split('/').filter(Boolean).forEach((part) => { accumulated = accumulated ? `${accumulated}/${part}` : part; add(part, accumulated); });
+    } else {
+      const data = state.storageData || {}; const roots = (data.roots || []).map((root) => typeof root === 'string' ? root : root.path).filter(Boolean).sort((a, b) => b.length - a.length);
+      const root = roots.find((candidate) => path === candidate || path.startsWith(`${candidate}/`));
+      if (root) { add(root, root); let accumulated = root; String(path).slice(root.length).split('/').filter(Boolean).forEach((part) => { accumulated += `/${part}`; add(part, accumulated); }); }
+      else add(path || '当前目录', path || '/data');
+    }
+  }
+  function updateStorageSelection() {
+    const selected = [...state.storageSelected.values()];
+    $('storage-selected-count').textContent = selected.length ? `已选 ${selected.length} 项 · ${bytes(selected.reduce((total, entry) => total + (finite(entry.size) || 0), 0))}` : '未选择清理项目';
+    $('storage-clean-button').disabled = !selected.length || state.storageLoading;
+    const allowed = (state.storageData?.entries || []).filter((entry) => entry.can_delete === true);
+    $('storage-select-all').checked = allowed.length > 0 && allowed.every((entry) => state.storageSelected.has(String(entry.path)));
+    $('storage-select-all').indeterminate = selected.length > 0 && !$('storage-select-all').checked;
+    $('storage-select-all').disabled = !allowed.length || state.storageLoading;
+  }
+
+  function openConfirmation({ title, intro, preview, submitLabel, execute, onSuccess, notice, errorInstruction }) {
+    state.confirmation = { preview, execute, onSuccess, errorInstruction }; state.confirming = false;
+    $('confirm-dialog-title').textContent = title; $('confirm-intro').textContent = intro; $('confirm-submit-button').textContent = submitLabel; $('confirm-submit-button').disabled = true;
+    $('confirm-ack').checked = false; $('confirm-ack').disabled = false; showError('confirm-error', '');
+    const rows = Array.isArray(preview.entries) ? preview.entries : Array.isArray(preview.items) ? preview.items : [];
+    const panel = $('confirm-preview'); panel.replaceChildren();
+    if (rows.length) rows.forEach((raw) => {
+      const entry = typeof raw === 'string' ? { path: raw } : raw; const row = el('div', 'confirm-target');
+      row.append(el('strong', '', entry.name || entry.title_name || entry.title_id || (entry.path ? entry.path.split('/').pop() : '待处理项目')), el('code', '', entry.path || entry.title_id || entry.target || ''));
+      const size = entry.size ?? entry.package_bytes;
+      if (size !== undefined) row.append(el('p', '', `${bytes(size)}${entry.file_count !== undefined ? ` · ${entry.file_count} 个文件` : ''}`));
+      if (Array.isArray(entry.artifacts)) entry.artifacts.forEach((artifact) => { row.append(el('code', '', artifact.path || '路径未知')); if (artifact.size !== undefined) row.append(el('p', '', `${artifact.storage ? storageLabel(artifact.storage) : '游戏文件'} · ${bytes(artifact.size)}`)); });
+      panel.append(row);
+    });
+    else { const row = el('div', 'confirm-target'); row.append(el('strong', '', typeof preview.target === 'string' ? preview.target : preview.target?.title_name || preview.target?.title_id || preview.target?.path || '选中的项目')); panel.append(row); }
+    if (preview.total_bytes !== undefined || preview.file_count !== undefined) { const total = el('div', 'confirm-total'); total.append(el('span', '', preview.file_count !== undefined ? `共 ${preview.file_count} 个文件` : `共 ${rows.length} 项`), el('strong', '', bytes(preview.total_bytes))); panel.append(total); }
+    const warnings = $('confirm-warnings'); warnings.replaceChildren(...textList(preview.warnings).map((message) => el('p', '', message)));
+    warnings.append(el('p', '', notice || '此操作会删除上述对象，请核对后再确认。预览令牌过期后，需要重新预览。'));
+    $('confirm-dialog').showModal();
+  }
+  async function previewUninstall() {
+    const app = state.appDetail; if (!app || app.can_uninstall !== true) return;
+    const b = $('app-details-uninstall'); if (b.disabled) return; setBusy(b, true, '生成预览…');
+    try {
+      const preview = await api('/api/console/preview', { method: 'POST', body: { action: 'uninstall', title_id: app.title_id }, timeout: 60000 });
+      if (!preview.confirmation_token) throw new Error('主机没有返回有效的确认令牌，不能继续卸载。');
+      openConfirmation({ title: '预览游戏卸载', intro: `即将卸载 ${app.title_name || app.title || app.title_id}。以下是主机返回的具体处理范围。`, preview, submitLabel: '确认卸载', execute: () => api('/api/console/execute', { method: 'POST', body: { confirmation_token: preview.confirmation_token }, timeout: 60000 }), onSuccess: async () => { $('app-details-dialog').close(); toast('卸载请求已执行，请核对主机最新状态'); await loadConsole(); } });
+    } catch (error) { toast(errorText(error), true); }
+    finally { setBusy(b, false); }
+  }
+  async function previewStorageCleanup() {
+    const entries = [...state.storageSelected.values()]; if (!entries.length || state.storageLoading) return;
+    const nas = state.storageTab === 'nas'; const b = $('storage-clean-button'); if (b.disabled) return; setBusy(b, true, '生成预览…');
+    try {
+      const preview = await api(nas ? '/api/cache/preview' : '/api/console/preview', { method: 'POST', body: nas ? { paths: entries.map((entry) => entry.path) } : { action: 'delete', path: entries[0].path }, timeout: 60000 });
+      if (!preview.confirmation_token) throw new Error('未收到有效的清理确认令牌，不能继续操作。');
+      openConfirmation({ title: nas ? '预览 NAS 缓存清理' : '预览 PS5 文件清理', intro: nas ? '以下文件将从 NAS 缓存中删除。已安装到 PS5 的游戏不受这次缓存清理影响。' : '以下对象将从 PS5 删除。主机目录只允许清理普通文件或空目录。', preview, submitLabel: nas ? '确认清理缓存' : '确认删除文件', execute: () => api(nas ? '/api/cache/clean' : '/api/console/execute', { method: 'POST', body: { confirmation_token: preview.confirmation_token }, timeout: 60000 }), onSuccess: async (result) => { toast(nas ? `缓存清理完成${result.removed_bytes !== undefined ? `，释放 ${bytes(result.removed_bytes)}` : ''}` : '文件清理已执行'); if (state.storageTab === (nas ? 'nas' : 'ps5')) await loadStorage(); loadStatus().catch(() => {}); } });
+    } catch (error) { toast(errorText(error), true); }
+    finally { setBusy(b, false); updateStorageSelection(); }
+  }
+  async function executeConfirmation(event) {
+    event.preventDefault(); const confirmation = state.confirmation;
+    if (!confirmation || state.confirming || !$('confirm-ack').checked) return;
+    state.confirming = true; $('confirm-ack').disabled = true; const b = $('confirm-submit-button'); setBusy(b, true, '正在执行…'); showError('confirm-error', '');
+    try {
+      const result = await confirmation.execute();
+      if (result.ok !== true) {
+        let message = typeof result.detail === 'string' ? result.detail : result.error || `操作尚未确认完成${result.status ? `（${result.status}）` : ''}。`;
+        if (result.status === 'partial') message = `清理仅部分完成：已删除 ${result.removed_files ?? 0} 个文件、${result.removed_directories ?? 0} 个目录，释放 ${bytes(result.removed_bytes)}。${message}${result.failed_path ? ` 未完成路径：${result.failed_path}。` : ''}`;
+        if (result.requires_refresh) { state.storageLoaded = false; state.storageSelected.clear(); if (state.page === 'storage') await loadStorage(); }
+        throw new Error(message);
+      }
+      $('confirm-dialog').close(); await confirmation.onSuccess(result);
+    } catch (error) { const message = `${errorText(error)} ${confirmation.errorInstruction || '请关闭此窗口后重新预览，勿重复提交。'}`; state.confirmation = null; showError('confirm-error', message); if (!$('confirm-dialog').open) toast(message, true); $('confirm-ack').checked = false; }
+    finally { state.confirming = false; $('confirm-ack').disabled = !state.confirmation; setBusy(b, false); b.disabled = !state.confirmation || !$('confirm-ack').checked; }
+  }
+
+  function bindEvents() {
+    document.querySelectorAll('[data-icon]').forEach((node) => node.replaceChildren(icon(node.dataset.icon)));
+    document.querySelectorAll('[data-page]').forEach((node) => node.addEventListener('click', (event) => { event.preventDefault(); showPage(node.dataset.page); }));
+    $('login-form').addEventListener('submit', (event) => { event.preventDefault(); const key = $('access-key').value; if (key.trim()) login(key); });
+    $('toggle-key').addEventListener('click', () => { const visible = $('access-key').type === 'password'; $('access-key').type = visible ? 'text' : 'password'; $('toggle-key').textContent = visible ? '隐藏' : '显示'; $('toggle-key').setAttribute('aria-label', visible ? '隐藏访问密钥' : '显示访问密钥'); });
+    $('logout-button').addEventListener('click', () => lockApp());
+    $('refresh-button').addEventListener('click', async () => { const b = $('refresh-button'); if (b.disabled || state.polling) return; b.disabled = true; await poll(); b.disabled = false; });
+    $('add-resource-button').addEventListener('click', openAddDialog);
+    $('remote-search-button').addEventListener('click', openRemoteSearch);
+    $('remote-search-form').addEventListener('submit', startRemoteSearch);
+    $('add-resource-form').addEventListener('submit', addResource);
+    $('resource-share').addEventListener('input', () => { try { const pwd = new URL($('resource-share').value).searchParams.get('pwd'); if (pwd && !$('resource-password').value) $('resource-password').value = pwd; } catch (_) { /* An unfinished URL is normal while typing. */ } });
+    $('catalog-search').addEventListener('input', (event) => { state.query = event.target.value; state.catalogPage = 1; renderCatalog(); });
+    document.querySelectorAll('[data-format]').forEach((control) => control.addEventListener('click', () => setFormatFilter(control.dataset.format)));
+    $('catalog-show-unknown').addEventListener('change', (event) => showUnknownResources(event.target.checked));
+    $('variant-show-unknown').addEventListener('change', (event) => showUnknownResources(event.target.checked));
+    document.querySelectorAll('[data-variant-format]').forEach((control) => control.addEventListener('click', () => { state.variantFormat = control.dataset.variantFormat; state.variantPage = 1; renderVariants(); }));
+    $('variant-prev').addEventListener('click', () => { state.variantPage -= 1; renderVariants(); });
+    $('variant-next').addEventListener('click', () => { state.variantPage += 1; renderVariants(); });
+    $('game-variants-dialog').addEventListener('close', () => { state.variantGame = null; });
+    $('catalog-prev').addEventListener('click', () => { state.catalogPage -= 1; renderCatalog(); });
+    $('catalog-next').addEventListener('click', () => { state.catalogPage += 1; renderCatalog(); });
+    $('remote-prev').addEventListener('click', () => { state.remotePage -= 1; renderRemoteSearch(); });
+    $('remote-next').addEventListener('click', () => { state.remotePage += 1; renderRemoteSearch(); });
+    document.querySelectorAll('[data-platform]').forEach((b) => b.addEventListener('click', () => { state.platform = b.dataset.platform; state.catalogPage = 1; document.querySelectorAll('[data-platform]').forEach((other) => { const active = other === b; other.classList.toggle('selected', active); other.setAttribute('aria-pressed', String(active)); }); renderCatalog(); }));
+    document.querySelectorAll('[data-job-filter]').forEach((b) => b.addEventListener('click', () => { state.jobFilter = b.dataset.jobFilter; document.querySelectorAll('[data-job-filter]').forEach((other) => { const active = other === b; other.classList.toggle('selected', active); other.setAttribute('aria-pressed', String(active)); }); renderJobs(); }));
+    document.querySelectorAll('[data-close-dialog]').forEach((b) => b.addEventListener('click', () => $(b.dataset.closeDialog).close()));
+    $('share-dialog').addEventListener('close', () => { state.browseSeq += 1; state.share = null; $('archive-password').value = ''; });
+    $('package-choice-form').addEventListener('submit', submitPackageChoice);
+    $('package-choice-dialog').addEventListener('close', () => { state.packageChoice = null; });
+    $('archive-retry-form').addEventListener('submit', submitPasswordRetry);
+    $('archive-retry-dialog').addEventListener('close', () => { state.passwordRetryJob = null; $('archive-retry-password').value = ''; });
+    $('file-prev-page').addEventListener('click', () => { if (state.share && state.share.page > 1) browseShare(state.share.path, state.share.page - 1); });
+    $('file-next-page').addEventListener('click', () => { if (state.share?.hasMore) browseShare(state.share.path, state.share.page + 1); });
+    $('download-only-button').addEventListener('click', () => createJob('download'));
+    $('download-install-button').addEventListener('click', () => createJob('download_install'));
+    $('selection-clear-button').addEventListener('click', () => { if (state.submittingJob) return; shareSelections().clear(); updateSelection(); showError('job-submit-error', ''); });
+    $('settings-form').addEventListener('submit', saveSettings);
+    $('console-refresh-button').addEventListener('click', loadConsole);
+    $('installed-search').addEventListener('input', (event) => { state.installedQuery = event.target.value; renderInstalled(); });
+    $('app-details-dialog').addEventListener('close', () => { state.appDetailSeq += 1; state.appDetail = null; });
+    $('app-details-uninstall').addEventListener('click', previewUninstall);
+    $('add-source-button').addEventListener('click', () => openSourceDialog());
+    $('source-form').addEventListener('submit', saveSource);
+    $('source-sync-mode').addEventListener('change', updateSourceMode);
+    $('source-sync-interval').addEventListener('change', updateSourceScheduleHint);
+    $('source-enabled').addEventListener('change', updateSourceScheduleHint);
+    document.querySelectorAll('[data-storage-tab]').forEach((b) => b.addEventListener('click', () => setStorageTab(b.dataset.storageTab)));
+    $('storage-refresh-button').addEventListener('click', () => loadStorage());
+    $('ps5-file-path-form').addEventListener('submit', (event) => { event.preventDefault(); loadStorage($('ps5-file-path').value.trim()); });
+    $('storage-more-button').addEventListener('click', () => loadStorage(undefined, true));
+    $('storage-select-all').addEventListener('change', (event) => {
+      if (state.storageTab !== 'nas') return;
+      state.storageSelected.clear();
+      if (event.target.checked) (state.storageData?.entries || []).filter((entry) => entry.can_delete === true).forEach((entry) => state.storageSelected.set(String(entry.path), entry));
+      renderStorage();
+    });
+    $('storage-clean-button').addEventListener('click', previewStorageCleanup);
+    $('confirm-ack').addEventListener('change', () => { $('confirm-submit-button').disabled = state.confirming || !$('confirm-ack').checked; });
+    $('confirm-form').addEventListener('submit', executeConfirmation);
+    $('confirm-dialog').addEventListener('close', () => { state.confirmation = null; });
+    $('retain-hours').addEventListener('input', updateRetentionPresets);
+    document.querySelectorAll('[data-retention]').forEach((b) => b.addEventListener('click', () => { $('retain-hours').value = b.dataset.retention; updateRetentionPresets(); }));
+    window.addEventListener('hashchange', () => { const page = location.hash.slice(1); if (Object.keys(PAGES).includes(page)) showPage(page, false); });
+  }
+
+  function boot() {
+    bindEvents();
+    const fragment = location.hash.slice(1);
+    let token = '';
+    if (fragment.startsWith('token=')) {
+      try { token = new URLSearchParams(fragment).get('token') || ''; } catch (_) { /* Clear malformed fragments as well. */ }
+      history.replaceState(null, '', `${location.pathname}${location.search}`);
+    } else if (Object.keys(PAGES).includes(fragment)) state.page = fragment;
+    if (!token) { try { token = sessionStorage.getItem(SESSION_KEY) || ''; } catch (_) { /* Login remains available. */ } }
+    if (token) login(token);
+  }
+  boot();
+})();

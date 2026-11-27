@@ -1,0 +1,82 @@
+# PlayShelf · PS5 NAS 商店
+
+在浏览器中选择资源，由 NAS 完成百度网盘分享转存、下载、解压，再通过 PS5Upload 安装到 PS5。下载与安装服务运行在同一个 Docker 容器，电脑关闭后任务仍可继续。
+
+```text
+资源站 / 百度分享 → NAS 下载与解压 → PS5Upload Engine → PS5 Helper → 主机存储
+                          ↑
+                   浏览器查看任务与管理缓存
+```
+
+## 功能
+
+- **资源库**：配置资源站、后台全站同步或限定扫描，支持每 1／6／12／24 小时定时更新和主动搜索；封面缓存到 NAS，同款游戏聚合显示，PKG／FPKG 醒目标记。
+- **百度下载**：浏览分享目录、选择原始安装包或整组分卷，支持跨目录多选本体、更新和 DLC 加入下载队列。
+- **NAS 解压**：支持 RAR、ZIP、7z 及识别的分卷组；解压密码、完整性检查、多个安装包选择。
+- **任务进度**：分别显示下载、文件校验、解压、传输和安装状态；可识别的百度临时错误自动有限重试并保留完整分卷。
+- **主机管理**：读取 PS5 状态、空间、已安装条目和图标，查看包路径，调用 PS5Upload 的卸载与文件管理功能。
+- **缓存管理**：手动预览清理，安装核验成功后默认保留 24 小时，可改保留时间或禁用清理。
+
+## 部署
+
+目前提供源码构建，**没有发布可直接拉取的 PlayShelf 镜像**。目标平台为 Linux `amd64` NAS，使用 Docker Engine 与 Docker Compose v2，也可由 Dockge 管理。
+
+```sh
+git clone https://github.com/gengqq002/playshelf.git
+cd playshelf
+cp .env.example .env
+# 编辑 .env：填写 NAS_IP、PS5_ADDR，并确认三个持久化目录。
+mkdir -p data/state data/downloads data/bdpan
+python3 scripts/prepare_build.py
+docker compose config --quiet
+docker compose build store
+docker compose up -d store
+```
+
+以上 `mkdir` 对应默认目录；使用自定义目录时先创建实际目录。私有仓库需先配置 GitHub 访问权限。构建材料从上游下载并校验 SHA-256，不随源码提交。
+
+启动后访问 `http://<NAS_IP>:<WEB_PORT>`，默认 Web 端口为 `7080`。首次访问密钥通过 NAS 终端读取：
+
+```sh
+docker compose exec store cat /state/admin-token
+```
+
+首次百度授权、PS5 Helper／配对、SMB／NFS 挂载、Dockge 操作和升级方法见 **[Docker 部署指南](docs/DEPLOYMENT.md)**。日常操作、校验规则及错误处理见 **[使用说明](docs/USAGE.md)**。
+
+## 依赖与引用
+
+| 组件 | 本项目用途 | 当前构建版本 |
+|---|---|---|
+| [PS5Upload](https://github.com/phantomptr/ps5upload) | 原版 Engine、主机 Helper 协议、安装与主机管理 | Engine 12.6.30 |
+| [百度网盘 bdpan-storage](https://github.com/baidu-netdisk/bdpan-storage) | 官方 CLI 的授权、分享转存、下载 | CLI 3.9.0；协议参数对应 Skill 1.7.8 |
+| [7-Zip](https://www.7-zip.org/) | 压缩包检查与解压 | 26.06 |
+| [ZXing-C++](https://github.com/zxing-cpp/zxing-cpp) | 二维码识别 | Python wheel 3.2.0 |
+| [Pillow](https://python-pillow.github.io/) | 封面、主机图标解码及缓存 | Ubuntu 24.04 的 `python3-pil` |
+| [Python](https://www.python.org/)／[Ubuntu](https://ubuntu.com/) | Web 后端、SQLite、进程管理和基础运行环境 | Python 3.12／Ubuntu 24.04 |
+| [Dockge](https://github.com/louislam/dockge) | 可选的 Compose 部署管理界面 | 使用宿主已有安装 |
+
+前端使用原生 HTML／CSS／JavaScript，没有 Node.js 运行时或 npm 构建步骤；SQLite 包含在 Python 标准库中，无需额外数据库容器。上游关系、许可证和二进制来源详见 **[第三方项目说明](THIRD_PARTY_NOTICES.md)**。本仓库没有把上游 Engine 或 CLI 声称为自有源码。
+
+## 当前边界
+
+- 仅适配百度网盘，未接入夸克或 QQ。百度会员权益及实际速度由官方 CLI／服务端决定，不保证与桌面客户端速度相同。
+- 最终安装格式为 PKG／FPKG；压缩包只是运输格式。文件夹版、exFAT、磁盘镜像、VPK、嵌套压缩包不作为安装输入。
+- 多选支持批量下载；**尚不支持本体／更新／DLC 批量自动安装**。单个任务沿用现有安装流程。
+- 安装位置沿用主机／PS5Upload 的现有选择，完成后显示实际路径；已有 M.2 安装验证，**没有逐任务选盘功能**。
+- 下载、解压、校验及传输显示真实进度；现有 Engine 不提供独立安装百分比，因此安装阶段显示状态与核验结果。
+- 资源站以奥德标及标准 WordPress 搜索模板为当前适配范围。全站同步遵循可发现的公开链接，不保证发现孤立文章；其他网站可能需要适配器。
+- PS5 必须运行兼容的 PS5Upload Helper。PS5 可限制外网，但 NAS 需要访问上游构建源、资源站和百度网盘；两者必须能在局域网互通。
+- 当前用于局域网部署，不应把商店或 Engine 管理接口直接发布到公网。安装核验不等于游戏启动验收。
+
+## 开发检查
+
+构建后可用不挂载生产数据的独立容器运行回归：
+
+```sh
+docker run --rm --network none \
+  -v "$PWD/tests:/app/tests:ro" -e PYTHONPATH=/app:/opt/store-python \
+  playshelf:local python3 -m unittest discover -s /app/tests -v
+node --check web/app.js
+```
+
+自定义 `IMAGE_TAG` 时替换上面的镜像标签。本地直接运行 Python 测试需先安装 Pillow，二维码相关功能还需 ZXing-C++；完整归档检查使用镜像中的 7-Zip。Node.js 只用于开发时检查前端语法，服务运行不需要它。生产凭据、下载文件、运行日志和私人验收记录不进入仓库。
