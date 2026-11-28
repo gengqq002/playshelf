@@ -21,7 +21,7 @@ RUN echo "657392621152ba79a4caf6942eaf3b26ec56b25b03d39456ae227fc680434742  $(co
 FROM runtime AS app
 WORKDIR /app
 RUN apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 -o APT::Update::Error-Mode=any update \
-    && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 install -y --no-install-recommends python3-pil \
+    && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 install -y --no-install-recommends python3-pil librsvg2-bin \
     && rm -rf /var/lib/apt/lists/*
 COPY build/zxing-cpp.whl /tmp/zxing-cpp.whl
 RUN echo '4e4731740113992feb35601c5c322aac7c96a7d89c5b956337c95ff53c8a3a65  /tmp/zxing-cpp.whl' | sha256sum -c - \
@@ -38,6 +38,7 @@ RUN echo '0b58a64e71ebdf53751cd954cad1cc552c6a11ef51336bee6acafbdc54c28c1f  /usr
     && grep -q Rar /tmp/7zip-formats.txt
 COPY server.py run.py cache_manager.py resource_sources.py console_manager.py cloud_accounts.py fnos_download.py fnos_store.py site_2468c_adapter.py source_discovery.py resource_search.py archive_support.py archive_jobs.py catalog_view.py /app/
 COPY cloud_control.py cloud_settings.py cloud_authorization.py console_connection.py /app/
+COPY qr_svg.py resource_links.py torrent_files.py /app/
 COPY web /app/web
 COPY dist/source.tar.gz /usr/local/share/playshelf/source.tar.gz
 COPY dist/deploy.tar.gz dist/SHA256SUMS /opt/playshelf-deploy/

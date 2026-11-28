@@ -671,6 +671,41 @@ class HttpCase(unittest.TestCase):
                 self.assertEqual(self.request("POST", "/api/source-runs/" + identity + "/" + action, {}, self.app.token)[0], 200)
                 method.assert_called_once_with(identity)
 
+    def test_manual_resource_channels_and_torrent_round_trip(self):
+        import base64
+
+        samples = {
+            "baidu": SHARE, "quark": "https://pan.quark.cn/s/exampleShare?pwd=abcd",
+            "115": "https://115.com/s/exampleShare?password=abcd",
+            "magnet": "magnet:?xt=urn:btih:" + "12" * 20,
+            "torrent": "https://example.org/demo.torrent",
+            "direct": "https://example.org/download?id=demo",
+        }
+        for provider, url in samples.items():
+            with self.subTest(provider=provider):
+                status, _, result = self.request("POST", "/api/catalog", {"title": "Example", "share_url": url}, self.app.token)
+                self.assertEqual(status, 201, result)
+                self.assertEqual(json.loads(result)["provider"], provider)
+        seed = b"d4:infod6:lengthi1e4:name4:demo12:piece lengthi16384e6:pieces20:" + b"p" * 20 + b"ee"
+        payload = {"title": "Example", "filename": "示例.torrent", "content": base64.b64encode(seed).decode()}
+        path = "/api/catalog/torrents"
+        self.assertEqual(self.request("POST", path, payload)[0], 401)
+        status, _, body = self.request("POST", path, payload, self.app.token)
+        self.assertEqual(status, 201, body)
+        file_url = json.loads(body)["share_url"]
+        self.assertEqual(self.request("GET", file_url)[0], 401)
+        status, headers, result = self.request("GET", file_url, token=self.app.token)
+        self.assertEqual((status, result), (200, seed))
+        self.assertEqual(headers["Content-Type"], "application/x-bittorrent")
+        self.assertIn("attachment;", headers["Content-Disposition"])
+        self.assertEqual(self.request("POST", path, {**payload, "content": "YWJj"}, self.app.token)[0], 400)
+        self.assertEqual(self.request("POST", path, {**payload, "filename": "../wrong.torrent"}, self.app.token)[0], 400)
+        items = json.loads(self.request("GET", "/api/catalog", token=self.app.token)[2])
+        variants = items["games"][0]["variants"]
+        self.assertEqual({v["provider"] for v in variants}, set(samples))
+        self.assertTrue(any(v.get("torrent_filename") == "示例.torrent" and v["share_url"] == file_url for v in variants))
+        self.assertEqual(self.app.db.items("jobs"), [])
+
     def test_console_cover_requires_auth_and_keeps_cache_after_settings(self):
         path = '/api/console/apps/CUSA04692/cover'
         with patch.object(self.app.console, 'cover', return_value={'cover': '/covers/' + 'a'*64 + '.jpg'}) as cover:

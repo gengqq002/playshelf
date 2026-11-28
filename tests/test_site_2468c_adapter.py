@@ -227,8 +227,10 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual([s["share_url"] for s in page["shares"]], [other])
         self.assertEqual(page["ignored_formats_count"], 1)
 
-    def test_only_baidu_from_exact_qr_service_parameter(self):
-        invalid = ["https://pan.quark.cn/s/other", "http://127.0.0.1/secret",
+    def test_supported_resources_from_exact_qr_service_parameter(self):
+        quark = "https://pan.quark.cn/s/example"
+        self.assertEqual(self.adapt(article(card(quark)))["shares"][0]["provider"], "quark")
+        invalid = ["https://pan.quark.cn/home", "http://127.0.0.1/secret",
                    "javascript:alert(1)", "https://pan.baidu.com.evil.test/s/1TestShareABCDE",
                    "https://user@pan.baidu.com/s/1TestShareABCDE"]
         for value in invalid:

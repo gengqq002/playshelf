@@ -10,12 +10,12 @@ from html.parser import HTMLParser
 import re
 from urllib.parse import parse_qs, urljoin, urlsplit
 
+from resource_links import download_anchor, resource_link, text_urls
+
 
 VOID = {"img", "meta", "link", "input", "br", "hr", "source", "wbr", "area", "base", "embed", "param"}
 IGNORED = {"script", "style", "noscript"}
 BLOCK = {"p", "div", "li", "br", "section", "h1", "h2", "h3", "tr"}
-BAIDU = re.compile(r"https?://pan\.baidu\.com/s/[A-Za-z0-9_-]{5,100}(?:\?[^\s\"'<>\\]*)?", re.I)
-PASSWORD = re.compile(r"(?:提取码|访问码)\s*[:：=]?\s*([A-Za-z0-9]{4})(?![A-Za-z0-9])")
 TITLE_ID = re.compile(r"(?<![A-Za-z0-9])([A-Z]{4}\d{5})(?![A-Za-z0-9])", re.I)
 DECLARED_TITLE_ID = re.compile(
     r"(?:游戏\s*(?:编号|ID)|Title[\s_-]*ID|标题[\s_-]*ID)\s*[:：=]?\s*([A-Z]{4}\d{5})(?![A-Za-z0-9])", re.I)
@@ -27,6 +27,7 @@ class Node:
     attrs: dict = field(default_factory=dict)
     children: list = field(default_factory=list)
     parent: object = None
+    svg_position: tuple | None = None
 
     def has(self, name):
         return name in self.attrs.get("class", "").split()
@@ -56,6 +57,8 @@ class Parser(HTMLParser):
         if self.count > 20000 or len(self.stack) > 128:
             raise ValueError("page structure exceeds bounds")
         node = Node(tag, {k: v or "" for k, v in attrs}, parent=self.stack[-1])
+        if tag == "svg":
+            node.svg_position = self.getpos()
         self.stack[-1].children.append(node)
         if tag not in VOID:
             self.stack.append(node)
@@ -77,27 +80,6 @@ class Parser(HTMLParser):
 
 def clean(value, limit=300):
     return " ".join(value.split())[:limit]
-
-
-def _baidu(value, context=""):
-    if not isinstance(value, str) or len(value) > 4096:
-        return None
-    try:
-        parsed = urlsplit(value.strip().rstrip("，。；）)]}"))
-        if (parsed.scheme not in {"https", "http"} or parsed.hostname != "pan.baidu.com"
-                or parsed.username or parsed.password or parsed.port not in (None, 80, 443)
-                or not re.fullmatch(r"/s/[A-Za-z0-9_-]{5,100}", parsed.path)):
-            return None
-        codes = parse_qs(parsed.query, max_num_fields=20).get("pwd", [])
-    except (ValueError, TypeError):
-        return None
-    if len(codes) > 1:
-        return None
-    code = codes[0] if codes and re.fullmatch(r"[A-Za-z0-9]{4}", codes[0]) else ""
-    if not code:
-        candidates = set(PASSWORD.findall(context))
-        code = next(iter(candidates)) if len(candidates) == 1 else ""
-    return {"share_url": "https://pan.baidu.com" + parsed.path, "share_pwd": code}
 
 
 def _qr_literal(src):
@@ -276,8 +258,8 @@ def adapt_page(document, url, page_dict):
             contexts[key] = "".join(parts)
         return contexts[key]
 
-    def add(value, node, context):
-        share = _baidu(value, context)
+    def add(value, node, context, allow_direct=False):
+        share = resource_link(value, context, allow_direct=allow_direct)
         if not share:
             return
         group = _ancestor(node, "bdp-container", body)
@@ -311,30 +293,55 @@ def adapt_page(document, url, page_dict):
             shares[share["share_url"]] = share
 
     images = []
+    inline_svgs = {image["svg_position"]: image for image in page_dict.get("images", []) if "svg_position" in image}
     for node in body.walk():
-        if node.tag not in {"a", "img"}:
+        if node.tag not in {"a", "img", "svg"}:
             continue
         card = _ancestor(node, "bdp-card", body)
         context = context_text(card or node.parent or body)
         if node.tag == "a":
-            add(urljoin(url, node.attrs.get("href", "")), node, context)
-        if node.tag == "img":
-            src = _image_url(node, url)
-            literal = _qr_literal(src)
+            href = node.attrs.get("href")
+            if href and not href.startswith(("#", "?s=")):
+                try:
+                    target = urljoin(url, href)
+                except ValueError:
+                    continue
+                add(target, node, context, download_anchor(node.text(), node.attrs))
+        if node.tag in {"img", "svg"}:
+            if node.tag == "svg":
+                if node.svg_position not in inline_svgs:
+                    continue
+                image = dict(inline_svgs[node.svg_position])
+            else:
+                image = {"url": _image_url(node, url), "alt": node.attrs.get("alt", ""),
+                         "class": node.attrs.get("class", ""), "id": node.attrs.get("id", "")}
+            literal = _qr_literal(image["url"]) if node.tag == "img" else None
             if literal:
                 add(literal, node, context)
+                image["qr_literal"] = True
             group = _ancestor(node, "bdp-container", body)
-            if group and _option_format(labels.get(id(group), "")) == "zstd":
+            label = labels.get(id(group), "") if group else ""
+            if group and _option_format(label) == "zstd":
                 # Never let generic QR decoding re-import a filtered card.
                 continue
-            images.append({"url": src, "position": positions[id(node)], "alt": node.attrs.get("alt", ""),
-                           "class": node.attrs.get("class", ""), "id": node.attrs.get("id", "")})
+            image["position"] = positions[id(node)]
+            if card:
+                image.update(qr_hint=True, qr_context=context)
+                ids = set(value.upper() for value in TITLE_ID.findall(label + " " + context))
+                variant_id = next(iter(ids)) if len(ids) == 1 else page_title_id if not ids else ""
+                scope = "variant" if len(ids) == 1 else "page_unique" if variant_id else "unknown"
+                image["qr_variant"] = {"variant_labels": [label], "variant_label": label,
+                                       "variant_title_id": variant_id, "title_id_scope": scope,
+                                       "format_hint": _option_format(label), "file_verification_required": True,
+                                       "format_evidence_scope": "variant",
+                                       "option_label": clean("；".join(x for x in [*facts[:2], label] if x), 300)}
+            images.append(image)
     # Plain URL text inside the body is also public; ignore script source.
     for node in body.walk():
         for child in node.children:
             if isinstance(child, str):
-                for candidate in BAIDU.finditer(child):
-                    add(candidate[0], node, context_text(node))
+                for target, _, _ in text_urls(child):
+                    add(target, node, context_text(node))
     accepted, unsupported = [], []
     for share_url, share in shares.items():
         evidence = format_evidence[share_url]

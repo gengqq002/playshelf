@@ -190,13 +190,15 @@ class ResourceSearch:
                     additions = []
                     for card in cards:
                         target = canonical_url(card["url"], source["host"])
-                        if target in found:
+                        resource = card.get("resource")
+                        identity_key = resource["share_url"] if resource else target
+                        if identity_key in found:
                             continue
-                        found.add(target)
-                        additions.append({"id": hashlib.sha256((source["id"] + "\0" + target).encode()).hexdigest()[:32],
+                        found.add(identity_key)
+                        additions.append({"id": hashlib.sha256((source["id"] + "\0" + identity_key).encode()).hexdigest()[:32],
                                           "source_id": source["id"], "source_name": source["name"],
                                           "title": card["title"], "url": target, "platform": card["platform"],
-                                          "cover": "", "import_status": "idle"})
+                                          "cover": "", "import_status": "idle", **({"resource": resource} if resource else {})})
                     def progress(j):
                         j["results"].extend(additions)
                         entry = next(s for s in j["sources"] if s["id"] == source["id"])
@@ -242,6 +244,13 @@ class ResourceSearch:
             update(import_status="importing")
             try:
                 source = self._source(result)
+                if result.get("resource"):
+                    saved = self.sources.save_imported_items(source["id"], [{
+                        **result["resource"], "title": result["title"], "platform": result["platform"],
+                        "source_url": result["url"]
+                    }])
+                    update(import_status="imported", import_error="", added_count=len(saved))
+                    continue
                 if self.stop.wait(self.sources.request_delay):
                     return
                 response = self.sources.fetcher.fetch(result["url"], kind="html", allowed_host=source["host"], max_bytes=2 * 1024 * 1024)
@@ -251,11 +260,14 @@ class ResourceSearch:
                 page = parse_page(document, response.url)
                 shares = list(page["shares"])
                 run = {"bytes_fetched": 0, "warnings": []}
-                if source["qr_enabled"] and not shares:
-                    shares += self.sources._qr_shares(page, response.url, source, run)
-                shares = list({s["share_url"]: s for s in shares}.values())
+                if source["qr_enabled"]:
+                    shares += self.sources._qr_shares(page, response.url, source, run, hinted_only=bool(shares))
+                distinct = {}
+                for share in shares:
+                    distinct.setdefault(share["share_url"], share)
+                shares = list(distinct.values())
                 if not shares:
-                    raise ResourceError("详情页未找到支持的百度入口；仅压缩格式或需登录的内容不会加入", 422)
+                    raise ResourceError("详情页未找到可识别的网盘分享、文件直链、磁力链接或种子链接", 422)
                 if self.stop.is_set():
                     return
                 cover = self.sources.cache_cover(page, run)

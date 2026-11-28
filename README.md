@@ -10,7 +10,7 @@
 
 ## 功能
 
-- **资源库**：配置资源站、后台全站同步或限定扫描，支持每 1／6／12／24 小时定时更新和主动搜索；封面缓存到 NAS，同款游戏聚合显示，PKG／FPKG 醒目标记。
+- **资源库**：新站首次全量扫描，之后每日增量检测，可选每 7／14／30 天全量复查。搜索与同步可收录百度、夸克、115、HTTP(S) 直链、磁力链接与种子，支持 SVG 二维码。封面缓存在 NAS，同款游戏聚合显示，PKG／FPKG 单独标记。
 - **百度下载**：浏览分享目录、选择原始安装包或整组分卷，支持跨目录多选本体、更新和 DLC 加入下载队列。
 - **网盘管理**：部署者可在 Web 授权自己的百度账号、配置飞牛连接及默认下载方式；展示授权有效期、连接状态、容量和会员信息。百度／夸克／115 分别列出可用及待接入通道，不把未适配客户端显示为可用。
 - **飞牛下载通道**：可连接飞牛官方百度应用，分别显示 NAS 会员与目录映射状态；验证共享目录后用于新任务下载，原有任务继续沿用创建时的引擎。见 [飞牛接入指南](docs/FNOS.md)。
@@ -23,14 +23,14 @@ Linux NAS 在同一次任务执行中，可复用未变化文件的校验结果�
 
 ## 部署
 
-v0.1.4 的公共镜像为 `ghcr.io/gengqq002/playshelf:0.1.4`，目标平台为 Linux `amd64` NAS。使用 Docker Engine 与 Docker Compose v2，也可由 Dockge 管理；ARM64 尚未适配。
+v0.2.0 的公共镜像为 `ghcr.io/gengqq002/playshelf:0.2.0`，目标平台为 Linux `amd64` NAS。使用 Docker Engine 与 Docker Compose v2，也可由 Dockge 管理；ARM64 尚未适配。
 
 在 NAS 新建空目录，从镜像取出部署文件：
 
 ```sh
 mkdir playshelf && cd playshelf
-docker pull ghcr.io/gengqq002/playshelf:0.1.4
-docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.4 \
+docker pull ghcr.io/gengqq002/playshelf:0.2.0
+docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.2.0 \
   /opt/playshelf-deploy/deploy.tar.gz | tar -xz
 cp .env.example .env
 # 编辑 .env：填写本机 NAS_IP，确认三个持久化目录；PS5_ADDR 可留空。
@@ -68,7 +68,7 @@ docker compose exec store cat /state/admin-token
 
 ## 当前边界
 
-- 当前可用网盘是百度，下载方式为 CLI 或飞牛百度应用；夸克、115、Windows 客户端及 QQ 尚未接入。会员权益及实际速度由对应官方通道／服务端决定，不保证与桌面客户端相同。
+- 商店内下载与安装支持百度 CLI 或飞牛百度应用。夸克、115、文件直链、磁力链接和种子可在资源库收藏，由浏览器或对应客户端下载。会员权益及实际速度由对应官方通道／服务端决定，不保证与桌面客户端相同。
 - 最终安装格式为 PKG／FPKG；压缩包只是运输格式。文件夹版、exFAT、磁盘镜像、VPK、嵌套压缩包不作为安装输入。
 - 多选支持批量下载；**尚不支持本体／更新／DLC 批量自动安装**。单个任务沿用现有安装流程。
 - 安装位置沿用主机／PS5Upload 的现有选择，完成后显示实际路径；已有 M.2 安装验证，**没有逐任务选盘功能**。
@@ -85,7 +85,7 @@ docker compose exec store cat /state/admin-token
 docker run --rm --network none \
   -v "$PWD/tests:/app/tests:ro" -v "$PWD/scripts:/app/scripts:ro" \
   -e PYTHONPATH=/app:/opt/store-python \
-  ghcr.io/gengqq002/playshelf:0.1.4 python3 -m unittest discover -s /app/tests -v
+  ghcr.io/gengqq002/playshelf:0.2.0 python3 -m unittest discover -s /app/tests -v
 node --check web/app.js
 ```
 

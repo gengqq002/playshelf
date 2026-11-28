@@ -61,7 +61,7 @@ class FakeFetcher:
         try:
             if self.block:
                 self.block.wait(1)
-            if kind == "image":
+            if kind in {"image", "qr"}:
                 if self.fail_images:
                     raise rs.ResourceError("模拟封面不可达", 502)
                 return rs.FetchResult(url, image_bytes(), "image/png")
@@ -76,9 +76,10 @@ class FakeFetcher:
 
 
 class ParserTests(unittest.TestCase):
-    def test_real_site_html_shape_extracts_only_baidu_and_lazy_cover(self):
+    def test_real_site_html_shape_extracts_both_cloud_shares_and_lazy_cover(self):
         result = rs.parse_page(REAL_SHAPE, PAGE_URL)
-        self.assertEqual(result["shares"], [{"share_url": SHARE, "share_pwd": "62b2"}])
+        self.assertEqual(result["shares"], [{"share_url": SHARE, "share_pwd": "62b2", "provider": "baidu"},
+                         {"share_url": "https://pan.quark.cn/s/example", "share_pwd": "", "provider": "quark"}])
         self.assertTrue(result["title"].startswith("PS4 PSV"))
         self.assertEqual(result["platform"], "PS4")
         self.assertEqual(result["cover_urls"][0], "https://www.example.org/cover.webp")
@@ -355,7 +356,7 @@ class SourceTests(unittest.TestCase):
         run = self.sources.collect_source(source["id"])
         self.assertEqual(run["status"], "completed")
         self.assertEqual(run["pages_fetched"], 1)
-        self.assertEqual(run["items_saved"], 1)
+        self.assertEqual(run["items_saved"], 2)
         self.assertEqual(self.saved[0]["share_pwd"], "62b2")
         self.assertEqual(self.saved[0]["source_id"], source["id"])
         self.assertFalse(any("192.168." in x[0] for x in self.fetcher.calls))
@@ -370,7 +371,7 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(run["status"], "failed")
         self.assertEqual(run["errors"][0]["status_code"], 403)
         self.assertEqual(original, self.sources.cached_items(source["id"]))
-        self.assertEqual(len(self.saved), 1)
+        self.assertEqual(len(self.saved), 2)
 
     @unittest.skipIf(Image is None, "Pillow is optional on the test host")
     def test_cover_failure_keeps_cached_thumbnail(self):
@@ -388,8 +389,8 @@ class SourceTests(unittest.TestCase):
         source = self.create()
         self.sources.collect_source(source["id"])
         self.sources.delete_source(source["id"])
-        self.assertEqual(len(self.sources.cached_items()), 1)
-        self.assertEqual(len(self.saved), 1)
+        self.assertEqual(len(self.sources.cached_items()), 2)
+        self.assertEqual(len(self.saved), 2)
 
     def test_page_limit_depth_and_cross_site_boundary(self):
         self.fetcher.pages[PAGE_URL] += '<a href="/2000.html">next game</a><a href="/3000.html">third game</a><a href="https://evil.example.org/4.html">outside</a>'
@@ -401,13 +402,13 @@ class SourceTests(unittest.TestCase):
         self.assertNotIn("https://www.example.org/3000.html", pages)
         self.assertTrue(any("页数上限" in x for x in run["warnings"]))
 
-    def test_qr_inline_before_same_site_images_and_only_baidu_imported(self):
+    def test_qr_inline_before_same_site_images_and_multiple_providers_imported(self):
         data = base64.b64encode(image_bytes(size=(50, 50))).decode()
         self.fetcher.pages[PAGE_URL] = f'<h1>PS4 QR Sample</h1><p>提取码：zz99</p><img src="data:image/png;base64,{data}" alt="二维码"><img src="https://evil.example.org/qrcode.png">'
-        self.sources.qr_decoder = lambda payload: [SHARE, "https://pan.quark.cn/s/unwanted"]
+        self.sources.qr_decoder = lambda payload: [SHARE, "https://pan.quark.cn/s/example"]
         source = self.create()
         run = self.sources.collect_source(source["id"])
-        self.assertEqual(run["items_saved"], 1)
+        self.assertEqual(run["items_saved"], 2)
         self.assertEqual(self.saved[0]["share_pwd"], "zz99")
         self.assertEqual(len(self.fetcher.calls), 1)
 

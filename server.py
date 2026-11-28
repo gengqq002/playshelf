@@ -37,6 +37,8 @@ from urllib.request import Request, urlopen
 from cache_manager import CacheManager, CacheError
 from resource_sources import ResourceSources, ResourceError
 from resource_search import ResourceSearch
+from resource_links import resource_link
+from torrent_files import MAX_TORRENT_BYTES, uploaded_torrent
 from source_discovery import DiscoveryError
 from console_manager import ConsoleManager, ConsoleError
 from console_connection import ConsoleConnection, ConsoleConnectionError
@@ -624,6 +626,7 @@ class Database:
         self.conn.executescript("""
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS catalog (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS torrent_files (digest TEXT PRIMARY KEY, filename TEXT NOT NULL, content BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, phase TEXT NOT NULL,
                 created_at TEXT NOT NULL, body TEXT NOT NULL);
         """)
@@ -645,8 +648,10 @@ class Database:
             order = " ORDER BY created_at DESC, rowid DESC" if table == "jobs" else " ORDER BY rowid"
             return [json.loads(row[0]) for row in self.conn.execute("SELECT body FROM " + table + order)]
 
-    def add_catalog(self, item):
+    def add_catalog(self, item, torrent=None):
         with self.lock, self.conn:
+            if torrent is not None:
+                self.conn.execute("INSERT OR IGNORE INTO torrent_files VALUES (?,?,?)", torrent)
             self.conn.execute("INSERT OR IGNORE INTO catalog VALUES (?,?)", (item["id"], json.dumps(item, ensure_ascii=False)))
 
     def get_job(self, job_id):
@@ -730,7 +735,7 @@ class StoreApp:
             if not self.sources.list_sources():
                 self.sources.create_source({"name": "奥德标计划", "seed_urls": ["https://2468c.com/"],
                                             "enabled": True, "max_pages": 1000, "max_depth": 10, "qr_enabled": True,
-                                            "sync_mode": "full", "sync_interval_hours": 6})
+                                            "sync_mode": "full", "sync_interval_hours": 24})
             # A deleted default is a user choice, never recreated on restart.
             self.db.set_setting("default_sources_initialized", True)
         self.resource_search = ResourceSearch(self.config.data_dir / "resources", self.sources)
@@ -874,8 +879,7 @@ class StoreApp:
         self.status_cache = (0, None)
         return self.settings()
 
-    def add_catalog(self, data):
-        url, password = normalize_share(data.get("share_url"), data.get("share_pwd", ""))
+    def add_catalog(self, data, local_torrent=False):
         title = data.get("title", "")
         if not isinstance(title, str) or not title.strip() or len(title) > 200:
             raise StoreError("请输入 1–200 字的名称")
@@ -883,18 +887,39 @@ class StoreApp:
         if source:
             if not isinstance(source, str) or len(source) > 2048:
                 raise StoreError("来源网页无效")
-            parsed = urlsplit(source)
+            try:
+                parsed = urlsplit(source)
+            except ValueError as exc:
+                raise StoreError("来源网页无效") from exc
             if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
                 raise StoreError("来源网页必须是 HTTP/HTTPS 链接")
-        item = {"id": uuid.uuid4().hex, "title": title.strip(), "platform": "待识别", "description": "手动添加的百度分享",
-                "share_url": url, "share_pwd": password, "source_url": source, "cover": "", "title_id": ""}
-        self.db.add_catalog(item)
+        torrent = None
+        if local_torrent:
+            filename = data.get("filename")
+            try:
+                content = uploaded_torrent(filename, data.get("content"))
+            except ValueError as exc:
+                raise StoreError(str(exc)) from exc
+            digest = hashlib.sha256(content).hexdigest()
+            torrent = (digest, filename, content)
+            link = {"provider": "torrent", "share_url": "/api/catalog/torrents/" + digest,
+                    "share_pwd": "", "torrent_filename": filename}
+        else:
+            link = resource_link(data.get("share_url"), password=data.get("share_pwd", ""), allow_direct=True)
+            if not link:
+                raise StoreError("资源链接或提取码无效，请检查分享地址、文件直链或磁力链接")
+        item = {"id": uuid.uuid4().hex, "title": title.strip(), "platform": "待识别", "description": "手动添加",
+                **link, "source_url": source, "cover": "", "title_id": ""}
+        self.db.add_catalog(item, torrent)
         return item
 
     def upsert_resource(self, item):
         """Update one source record without discarding other sources' evidence."""
-        url, password = normalize_share(item.get("share_url"), item.get("share_pwd", ""))
-        item = {**item, "share_url": url, "share_pwd": password}
+        link = resource_link(item.get("share_url"), password=item.get("share_pwd", ""), allow_direct=item.get("provider") == "direct")
+        if not link:
+            raise StoreError("资源站返回的资源入口无效")
+        url = link["share_url"]
+        item = {**item, **link}
         with self.db.lock, self.db.conn:
             records = self.db.items("catalog")
             identity = (item.get("source_id", ""), item.get("source_url", ""), url)
@@ -1966,14 +1991,14 @@ def make_handler(app):
             self.end_headers()
             self.wfile.write(body)
 
-        def payload(self):
+        def payload(self, limit=65536):
             if self.headers.get("Transfer-Encoding"):
                 raise StoreError("不支持分块请求", 400)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 raise StoreError("请求长度无效")
-            if length < 0 or length > 65536:
+            if length < 0 or length > limit:
                 raise StoreError("请求过大", 413)
             if not length:
                 return {}
@@ -2009,7 +2034,8 @@ def make_handler(app):
                 supplied = self.headers.get("X-Store-Token", "")
                 if not hmac.compare_digest(supplied.encode(), app.token.encode()):
                     raise StoreError("需要有效的商店管理员令牌", 401)
-                data = self.payload() if method == "POST" else {}
+                limit = 4 * ((MAX_TORRENT_BYTES + 2) // 3) + 65536 if path == "/api/catalog/torrents" else 65536
+                data = self.payload(limit) if method == "POST" else {}
                 result = None
                 status = 200
                 if path == "/api/login" and method == "POST":
@@ -2040,6 +2066,24 @@ def make_handler(app):
                 elif path == "/api/catalog":
                     result = build_catalog_view(app.db.items("catalog")) if method == "GET" else app.add_catalog(data)
                     status = 201 if method == "POST" else 200
+                elif path == "/api/catalog/torrents" and method == "POST":
+                    result = app.add_catalog(data, local_torrent=True)
+                    status = 201
+                elif (match := re.fullmatch(r"/api/catalog/torrents/([0-9a-f]{64})", path)) and method == "GET":
+                    with app.db.lock:
+                        row = app.db.conn.execute("SELECT filename,content FROM torrent_files WHERE digest=?", (match[1],)).fetchone()
+                    if row is None:
+                        raise StoreError("种子文件不存在", 404)
+                    filename, content = row
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/x-bittorrent")
+                    self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(filename, safe=""))
+                    self.send_header("Content-Length", str(len(content)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    self.wfile.write(content)
+                    return
                 elif path == "/api/share/browse" and method == "POST":
                     result = app.browse(data)
                 elif path == "/api/jobs":
@@ -2068,7 +2112,7 @@ def make_handler(app):
                     elif match[2] == "delete":
                         result = app.sources.delete_source(match[1])
                     else:
-                        result = app.sources.enqueue_sync(match[1])
+                        result = app.sources.enqueue_sync(match[1], mode=data.get("mode"))
                         status = 202
                 elif path == "/api/source-runs" and method == "GET":
                     result = {"items": app.sources.list_runs(query.get("source_id", [None])[0])}

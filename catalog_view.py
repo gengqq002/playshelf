@@ -9,7 +9,7 @@ import copy
 import hashlib
 import re
 import unicodedata
-from urllib.parse import urlsplit, urlunsplit
+from resource_links import linked_filename, resource_link
 
 
 PACKAGE_ORDER = ("PKG", "FPKG")
@@ -155,6 +155,14 @@ def classify_variant(item):
     if not isinstance(item, dict):
         raise TypeError("catalog item must be an object")
     value = copy.deepcopy(item)
+    link = resource_link(item.get("share_url"), allow_direct=item.get("provider") == "direct")
+    if link:
+        value["provider"] = link["provider"]
+        value["share_url"] = link["share_url"]
+        if not value.get("share_pwd"):
+            value["share_pwd"] = link["share_pwd"]
+    elif item.get("provider") != "torrent" or not re.fullmatch(r"/api/catalog/torrents/[0-9a-f]{64}", str(item.get("share_url") or "")):
+        value["provider"] = ""
     labels = _evidence(item)
     formats, unsupported, deliveries = set(), [], []
     unknown = False
@@ -168,6 +176,15 @@ def classify_variant(item):
         unknown = True
     unsupported = _unique(unsupported)
     delivery = "archive" if "archive" in deliveries else "file" if "file" in deliveries else "unknown"
+    if link and link["provider"] == "direct":
+        name = linked_filename(link["share_url"])
+        extension = name.rsplit(".", 1)[-1].upper()
+        if extension in PACKAGE_ORDER:
+            formats.add(extension)
+            unknown = False
+            delivery = "file"
+        elif name:
+            delivery = "archive"
     page_formats = []
     if not formats and not unsupported and not any(_LOCAL_FORMAT_CLUE.search(label) for label in labels):
         page_package = _single_page_package(item)
@@ -199,20 +216,6 @@ def _platform(value):
 def _title_key(value):
     text = unicodedata.normalize("NFKC", _clean(value, 500)).casefold()
     return " ".join(text.translate(str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"'})).split())
-
-
-def _share_key(item):
-    url = item.get("share_url")
-    if not isinstance(url, str):
-        return "item:" + str(item.get("id", ""))
-    try:
-        parsed = urlsplit(url)
-        if (parsed.scheme in {"http", "https"} and parsed.hostname == "pan.baidu.com" and not parsed.username
-                and not parsed.password and re.fullmatch(r"/s/[A-Za-z0-9_-]{5,100}", parsed.path)):
-            return urlunsplit(("https", "pan.baidu.com", parsed.path, "", ""))
-    except ValueError:
-        pass
-    return url
 
 
 def _source(item):
@@ -294,7 +297,9 @@ def build_catalog_view(items):
         shared["_source_keys"] = {(source["source_id"], source["name"], source["url"])}
         shared["_label_keys"] = set(shared["variant_labels"])
         shared["_title_keys"] = set(shared["title_ids"])
-        share = _share_key(item)
+        share = variant.get("share_url")
+        if not isinstance(share, str) or not share:
+            share = "item:" + str(item.get("id", index))
         if share in group["variants"]:
             shared = _merge_variant(group["variants"][share], shared)
         group["variants"][share] = shared
@@ -312,6 +317,7 @@ def build_catalog_view(items):
         group["package_formats"] = [fmt for fmt in PACKAGE_ORDER if any(fmt in v["package_formats"] for v in group["variants"])]
         group["title_ids"] = _unique(identifier for v in group["variants"] for identifier in v.get("title_ids", []))
         group["variant_count"] = len(group["variants"])
+        group["providers"] = _unique(v["provider"] for v in group["variants"] if v["provider"])
         counts["variants"] += group["variant_count"]
         games.append(group)
     counts["games"] = len(games)

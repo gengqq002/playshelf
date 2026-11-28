@@ -5,6 +5,9 @@
 !run.py
 !cache_manager.py
 !resource_sources.py
+!resource_links.py
+!torrent_files.py
+!qr_svg.py
 !console_manager.py
 !console_connection.py
 !cloud_accounts.py

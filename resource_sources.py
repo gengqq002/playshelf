@@ -1,7 +1,7 @@
 """Bounded public resource discovery and local thumbnail cache.
 
 This module never logs into websites, follows share links, or downloads games.
-Constructing ResourceSources is offline. Call enqueue_sync() explicitly to fetch.
+Constructing ResourceSources is offline. The service scheduler runs new-site and recurring scans.
 catalog_upsert receives ordinary catalog dictionaries and may preserve local edits.
 Pillow is used for safe thumbnail re-encoding; zxing-cpp is an optional QR decoder.
 """
@@ -30,11 +30,13 @@ import sqlite3
 import ssl
 import threading
 import time
-from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, unquote, unquote_to_bytes, urljoin, urlsplit, urlunsplit
 import uuid
 import warnings
 
 from site_2468c_adapter import adapt_page as adapt_2468c_page
+import qr_svg
+from resource_links import PASSWORD_RE, download_anchor, resource_link, text_urls
 
 
 class ResourceError(Exception):
@@ -313,8 +315,9 @@ class PublicFetcher:
             mime = result.content_type.split(";", 1)[0].strip().lower()
             if kind == "html" and mime not in {"text/html", "application/xhtml+xml"}:
                 raise ResourceError("资源站响应不是 HTML 页面", 415)
-            if kind == "image" and mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
-                raise ResourceError("仅允许 JPEG、PNG、WebP、GIF 图片，拒绝 SVG 和其他内容", 415)
+            if kind in {"image", "qr"} and mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+                if kind != "qr" or mime != "image/svg+xml":
+                    raise ResourceError("图片格式不支持", 415)
             return FetchResult(current, result.body, result.content_type, 200, result.headers, bytes_fetched=received)
 
     @staticmethod
@@ -359,6 +362,8 @@ class PublicFetcher:
                 request_headers = {"User-Agent": "PS5NASStore/1.0 resource-indexer",
                              "Accept": "text/html,application/xhtml+xml" if kind == "html" else "image/png,image/jpeg,image/webp,image/gif",
                              "Accept-Encoding": "identity", "Connection": "close"}
+                if kind == "qr":
+                    request_headers["Accept"] += ",image/svg+xml"
                 if cookie_header:
                     request_headers["Cookie"] = cookie_header
                 conn.request("GET", path, headers=request_headers)
@@ -415,59 +420,67 @@ class PublicFetcher:
         raise ResourceError("无法连接资源站或请求超时", 502 if last_error else 504)
 
 
-BAIDU_RE = re.compile(r"https?://pan\.baidu\.com/s/[A-Za-z0-9_-]{5,100}(?:\?[^\s\"'<>\\]*)?", re.I)
-PASSWORD_RE = re.compile(r"(?:提取码|访问码|(?<!解压)(?<!压缩)密码)\s*[:：=]?\s*([A-Za-z0-9]{4})(?![A-Za-z0-9])", re.I)
-
-
-def baidu_share(value, context=""):
-    value = html.unescape(value).strip().rstrip("，。；）)]}")
-    try:
-        parsed = urlsplit(value)
-        if (parsed.hostname != "pan.baidu.com" or parsed.username or parsed.password or parsed.port not in (None, 443, 80)
-                or not re.fullmatch(r"/s/[A-Za-z0-9_-]{5,100}", parsed.path)):
-            return None
-    except ValueError:
-        return None
-    password = parse_qs(parsed.query).get("pwd", [""])[0]
-    if not re.fullmatch(r"[A-Za-z0-9]{4}", password):
-        found = PASSWORD_RE.search(context)
-        password = found[1] if found else ""
-    return {"share_url": "https://pan.baidu.com" + parsed.path, "share_pwd": password}
-
-
 class PageParser(HTMLParser):
-    def __init__(self):
+    def __init__(self, document=""):
         super().__init__(convert_charrefs=True)
         self.meta = {}
         self.links = []
         self.images = []
         self.fragments = []
+        self.literal_urls = []
         self.length = 0
         self.stack = []
         self.h1 = []
         self.title = []
         self.anchor = None
         self.ignore = 0
+        self.document = document
+        self.svg_lines = None
+        self.svg_depth = 0
+        self.svg_image = None
+        self.qr_containers = []
+
+    def _document_offset(self):
+        if self.svg_lines is None:
+            self.svg_lines = [0] + [match.end() for match in re.finditer("\n", self.document)]
+        line, column = self.getpos()
+        return self.svg_lines[line - 1] + column
 
     def handle_starttag(self, tag, attrs):
         attr = dict(attrs)
+        for key, value in attrs:
+            if key.startswith("data-") and value and len(value) <= 8192 and value.startswith(("http://", "https://", "magnet:?")):
+                self.literal_urls.append(value)
+        if tag == "svg" and not self.ignore and self.document:
+            if not self.svg_depth:
+                self.svg_image = {"svg_start": self._document_offset(), "svg_position": self.getpos(),
+                                  "position": self.length, "class": attr.get("class") or "",
+                                  "alt": attr.get("aria-label") or "", "id": attr.get("id") or "",
+                                  "qr_hint": bool(self.qr_containers)}
+            self.svg_depth += 1
         if tag in {"script", "style", "noscript"}:
             self.ignore += 1
         if tag not in {"img", "meta", "link", "input", "br", "hr", "source", "wbr", "area", "base", "embed", "param"}:
             self.stack.append(tag)
+            if tag in {"div", "figure", "section", "span", "picture"} and re.search(
+                    r"qr(?:code|[-_ ]?code)?\b|二维码", " ".join(attr.get(k) or "" for k in ("class", "id", "aria-label")), re.I):
+                self.qr_containers.append(len(self.stack))
         if tag == "meta":
             key = (attr.get("property") or attr.get("name") or "").lower()
             if key and key not in self.meta:
                 self.meta[key] = attr.get("content", "")
         if tag == "a" and attr.get("href"):
             self.anchor = {"url": attr["href"], "position": self.length, "text": "",
-                           "rel": attr.get("rel", ""), "class": attr.get("class", "")}
+                           "rel": attr.get("rel", ""), "class": attr.get("class", ""),
+                           "download_attr": "download" in attr,
+                           "in_navigation": any(t in self.stack for t in ("nav", "aside", "header", "footer"))}
             self.links.append(self.anchor)
         if tag == "img":
             src = attr.get("data-src") or attr.get("data-original") or attr.get("src") or ""
             if src:
                 self.images.append({"url": src, "position": self.length, "alt": attr.get("alt", ""),
-                                    "class": attr.get("class", ""), "id": attr.get("id", "")})
+                                    "class": attr.get("class", ""), "id": attr.get("id", ""),
+                                    "qr_hint": bool(self.qr_containers)})
         if tag in {"p", "div", "li", "br", "section", "h1", "h2", "h3"}:
             self._append("\n")
 
@@ -476,6 +489,16 @@ class PageParser(HTMLParser):
         self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
+        if tag == "svg" and self.svg_depth:
+            self.svg_depth -= 1
+            if self.svg_depth == 0:
+                image, self.svg_image = self.svg_image, None
+                start, end = image.pop("svg_start"), self._document_offset()
+                if 0 < end - start <= qr_svg.MAX_BYTES:
+                    raw = (self.document[start:end] + "</svg>").encode("utf-8")
+                    if len(raw) <= qr_svg.MAX_BYTES:
+                        image["url"] = "data:image/svg+xml;base64," + base64.b64encode(raw).decode("ascii")
+                        self.images.append(image)
         if tag == "a":
             self.anchor = None
         if tag in {"script", "style", "noscript"}:
@@ -483,6 +506,8 @@ class PageParser(HTMLParser):
         if tag in self.stack:
             index = len(self.stack) - 1 - self.stack[::-1].index(tag)
             del self.stack[index:]
+            while self.qr_containers and self.qr_containers[-1] > len(self.stack):
+                self.qr_containers.pop()
 
     def _append(self, text):
         self.fragments.append(text)
@@ -490,6 +515,9 @@ class PageParser(HTMLParser):
 
     def handle_data(self, data):
         if self.ignore:
+            if "script" in self.stack:
+                raw = html.unescape(data).replace("\\/", "/").replace("\\u0026", "&")
+                self.literal_urls.extend(target for target, _, _ in text_urls(raw))
             return
         self._append(data)
         if "h1" in self.stack:
@@ -513,28 +541,35 @@ def decode_html(result):
 
 
 def parse_page(document, url):
-    parser = PageParser()
+    parser = PageParser(document)
     parser.feed(document)
     text = parser.text
     candidates = []
-    direct_links = [link for link in parser.links if "pan.baidu.com" in link["url"]]
-    for index, link in enumerate(direct_links):
-        start = link["position"]
-        end = min(start + 200, direct_links[index + 1]["position"] if index + 1 < len(direct_links) else len(text))
-        # A code following another share must not be assigned to this one.
-        candidates.append((html.unescape(link["url"]), text[start:end]))
-    text_links = list(BAIDU_RE.finditer(text))
-    for index, match in enumerate(text_links):
-        end = min(match.end() + 150, text_links[index + 1].start() if index + 1 < len(text_links) else len(text))
-        candidates.append((match[0], text[match.start():end]))
+    positioned = []
+    for link in parser.links:
+        if link["url"].lstrip().startswith("#"):
+            continue
+        try:
+            target = urljoin(url, link["url"])
+        except ValueError:
+            continue
+        explicit = (not link["in_navigation"] and
+                    (link["download_attr"] or download_anchor(link["text"], {})))
+        if resource_link(target, allow_direct=explicit):
+            positioned.append((link["position"], link["position"], target, bool(explicit)))
+    for target, start, end in text_urls(text):
+        if resource_link(target):
+            positioned.append((start, end, target, False))
+    positioned.sort()
+    for index, (start, end, target, explicit) in enumerate(positioned):
+        boundary = positioned[index + 1][0] if index + 1 < len(positioned) else len(text)
+        candidates.append((target, text[start:min(end + 200, boundary)], explicit))
     # Some sites render QR codes from a data-* attribute or JSON literal. Read
     # their literal URL as data; never execute their JavaScript.
-    raw = html.unescape(document).replace("\\/", "/").replace("\\u0026", "&")
-    for match in BAIDU_RE.finditer(raw):
-        candidates.append((match[0], ""))
+    candidates.extend((target, "", False) for target in parser.literal_urls)
     shares = {}
-    for value, context in candidates:
-        item = baidu_share(value, context)
+    for value, context, explicit in candidates:
+        item = resource_link(value, context, allow_direct=explicit)
         if item:
             previous = shares.get(item["share_url"])
             if previous is None or (not previous["share_pwd"] and item["share_pwd"]):
@@ -543,7 +578,7 @@ def parse_page(document, url):
         passwords = set(PASSWORD_RE.findall(text))
         if len(passwords) == 1:
             item = next(iter(shares.values()))
-            if not item["share_pwd"]:
+            if item["provider"] in {"baidu", "quark", "115"} and not item["share_pwd"]:
                 item["share_pwd"] = next(iter(passwords))
     title = " ".join(("".join(parser.h1) or parser.meta.get("og:title") or "".join(parser.title) or "未命名资源").split())[:200]
     description = " ".join((parser.meta.get("description") or parser.meta.get("og:description") or "").split())[:500]
@@ -615,6 +650,13 @@ def decode_qr(data):
         import zxingcpp
     except ImportError:
         raise ResourceError("二维码识别需要 zxing-cpp；未绕过登录或验证", 503)
+    if data.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<"):
+        try:
+            data = qr_svg.rasterize(data)
+        except FileNotFoundError as exc:
+            raise ResourceError("SVG 二维码识别需要安装 librsvg2-bin", 415) from exc
+        except ValueError as exc:
+            raise ResourceError(str(exc), 415) from exc
     with open_image(data, max_pixels=5_000_000) as image:
         try:
             return [code.text for code in zxingcpp.read_barcodes(image, formats=zxingcpp.BarcodeFormat.QRCode)][:10]
@@ -684,7 +726,7 @@ class _CrawlControl(Exception):
 
 class ResourceSources:
     CONFIG_FIELDS = {"name", "seed_urls", "enabled", "max_pages", "max_depth", "qr_enabled",
-                     "sync_mode", "sync_interval_hours"}
+                     "sync_mode", "sync_interval_hours", "full_interval_days"}
     ACTIVE = ("queued", "running", "paused")
     TERMINAL = ("completed", "partial", "failed", "cancelled", "interrupted")
     BATCH_PAGES = 10
@@ -709,6 +751,10 @@ class ResourceSources:
                 PRIMARY KEY(run_id,item_id));
             CREATE TABLE IF NOT EXISTS source_cover_urls(url_hash TEXT PRIMARY KEY,url TEXT NOT NULL,
                 cover TEXT NOT NULL,fetched_at REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS source_seen_pages(source_id TEXT NOT NULL,url TEXT NOT NULL,
+                dirty INTEGER NOT NULL DEFAULT 0, content_hash TEXT, PRIMARY KEY(source_id,url)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS source_listing_hints(source_id TEXT NOT NULL,listing TEXT NOT NULL,
+                url TEXT NOT NULL,hint TEXT NOT NULL, PRIMARY KEY(source_id,listing,url)) WITHOUT ROWID;
         """)
         self.db.commit()
         self.catalog_upsert = catalog_upsert
@@ -729,6 +775,7 @@ class ResourceSources:
         # Crawls are read-only and checkpointed. Recover unfinished requests as
         # pending; explicit user pauses/cancellations remain untouched.
         with self.lock:
+            self._migrate_schedules()
             self.db.execute("UPDATE source_frontier SET state='pending' WHERE state='processing'")
             for row in self.db.execute("SELECT body FROM source_runs WHERE status IN ('queued','running')").fetchall():
                 run = json.loads(row[0])
@@ -740,6 +787,27 @@ class ResourceSources:
                 run.setdefault("warnings", []).append("服务重启，已从持久队列恢复；人工暂停的任务不会自动恢复")
                 self._save_run(run, force=True)
             self.db.commit()
+
+    def _migrate_schedules(self):
+        for identity, body in self.db.execute("SELECT id,body FROM sources").fetchall():
+            source = json.loads(body)
+            if "initial_full_pending" in source:
+                continue
+            has_runs = self.db.execute("SELECT 1 FROM source_runs WHERE source_id=? LIMIT 1", (identity,)).fetchone()
+            history = self.db.execute("SELECT body FROM source_runs WHERE source_id=? AND status='completed' ORDER BY rowid DESC",
+                                      (identity,))
+            completed = next((run for (body,) in history if (run := json.loads(body)).get("mode") == "full"), {})
+            history.close()
+            # Reuse the old durable frontier. Upgrading an actively used site
+            # must not cause another full download of every detail page.
+            self.db.execute("""INSERT OR IGNORE INTO source_seen_pages(source_id,url)
+                SELECT r.source_id,f.url FROM source_runs r JOIN source_frontier f ON f.run_id=r.id
+                WHERE r.source_id=? AND f.state='visited'""", (identity,))
+            interval = 24 if source.get("sync_interval_hours") else 0
+            source.update(sync_interval_hours=interval, full_interval_days=0, last_full_at=completed.get("finished_at"),
+                          initial_full_pending=bool(interval and not has_runs), last_incremental_at=None, next_full_at=None)
+            source["next_sync_at"] = self._next_sync(source)
+            self.db.execute("UPDATE sources SET body=? WHERE id=?", (json.dumps(source, ensure_ascii=False), identity))
 
     def _write(self, sql, values):
         with self.lock, self.db:
@@ -762,7 +830,9 @@ class ResourceSources:
                     if newer_control and existing.get("status") == "queued" and run.get("active_since"):
                         run.update(status="running", phase="fetching")
             run["updated_at"] = now()
-            self._write("INSERT OR REPLACE INTO source_runs VALUES (?,?,?,?)", (run["id"], run["source_id"], run["status"], json.dumps(run, ensure_ascii=False)))
+            with self.db:
+                self.db.execute("INSERT OR REPLACE INTO source_runs VALUES (?,?,?,?)", (run["id"], run["source_id"], run["status"], json.dumps(run, ensure_ascii=False)))
+                self._record_completed_scan(run)
 
     def _load_run(self, run_id):
         with self.lock:
@@ -781,6 +851,7 @@ class ResourceSources:
         with self.lock:
             counts = dict(self.db.execute("SELECT state,COUNT(*) FROM source_frontier WHERE run_id=? GROUP BY state", (run_id,)).fetchall())
         return {"pages_discovered": sum(counts.values()),
+                "pages_skipped": counts.get("skipped", 0),
                 "pages_pending": counts.get("pending", 0) + counts.get("processing", 0),
                 "pages_failed": counts.get("failed", 0), "pages_fetched": counts.get("visited", 0),
                 "pages_attempted": counts.get("visited", 0) + counts.get("failed", 0)}
@@ -788,6 +859,7 @@ class ResourceSources:
     def get_run(self, run_id):
         run = self._load_run(run_id)
         defaults = {"mode": "limited", "trigger": "manual", "phase": run["status"],
+                    "pages_skipped": 0,
                     "pages_discovered": run.get("pages_attempted", 0), "pages_pending": 0,
                     "pages_failed": len(run.get("errors", [])), "current_url": "", "stop_reason": "",
                     "incomplete": run["status"] in {"partial", "failed", "interrupted", "cancelled", "paused"}}
@@ -819,6 +891,7 @@ class ResourceSources:
         source.setdefault("sync_mode", "limited")
         source.setdefault("sync_interval_hours", 0)
         source.setdefault("next_sync_at", None)
+        source.setdefault("full_interval_days", 0)
         runs = self.list_runs(source_id, 1)
         source["last_run"] = runs[0] if runs else None
         return source
@@ -832,7 +905,7 @@ class ResourceSources:
         if not isinstance(data, dict) or set(data) - self.CONFIG_FIELDS:
             raise ResourceError("资源站配置字段无效")
         config = {"name": "", "seed_urls": [], "enabled": True, "max_pages": 3, "max_depth": 1, "qr_enabled": True,
-                  "sync_mode": "limited", "sync_interval_hours": 0}
+                  "sync_mode": "limited", "sync_interval_hours": 24, "full_interval_days": 0}
         if previous:
             config.update({k: previous[k] for k in self.CONFIG_FIELDS if k in previous})
         config.update(data)
@@ -851,8 +924,10 @@ class ResourceSources:
         checked_int(config["max_depth"], "链接深度", 0, 100)
         if not isinstance(config["sync_mode"], str) or config["sync_mode"] not in {"limited", "full"}:
             raise ResourceError("采集模式必须为 limited 或 full")
-        if isinstance(config["sync_interval_hours"], bool) or not isinstance(config["sync_interval_hours"], int) or config["sync_interval_hours"] not in (0, 1, 6, 12, 24):
-            raise ResourceError("同步周期必须为 0、1、6、12、24 小时")
+        if type(config["sync_interval_hours"]) is not int or config["sync_interval_hours"] not in (0, 24):
+            raise ResourceError("增量同步周期必须为 0 或 24 小时")
+        if type(config["full_interval_days"]) is not int or config["full_interval_days"] not in (0, 7, 14, 30):
+            raise ResourceError("全量同步周期必须为 0、7、14 或 30 天")
         if config["sync_mode"] == "limited" and len(seeds) > config["max_pages"]:
             raise ResourceError("采集页数不能小于起始页面数量")
         if not isinstance(config["enabled"], bool) or not isinstance(config["qr_enabled"], bool):
@@ -865,8 +940,10 @@ class ResourceSources:
             if self.db.execute("SELECT COUNT(*) FROM sources").fetchone()[0] >= 50:
                 raise ResourceError("最多配置 50 个资源站", 409)
             source = {"id": uuid.uuid4().hex, **config, "created_at": now(), "updated_at": now(),
-                      "next_sync_at": self._next_sync(config)}
+                      "initial_full_pending": True, "last_full_at": None, "last_incremental_at": None,
+                      "next_sync_at": self._next_sync(config), "next_full_at": self._next_full(config)}
             self._write("INSERT INTO sources VALUES (?,?)", (source["id"], json.dumps(source, ensure_ascii=False)))
+        self.scheduler_wake.set()
         return self.get_source(source["id"])
 
     def _assert_idle(self, source_id):
@@ -880,16 +957,34 @@ class ResourceSources:
             old = self.get_source(source_id)
             config = self._configuration(data, old)
             changed_schedule = any(config[k] != old.get(k) for k in ("enabled", "sync_interval_hours"))
-            source = {"id": source_id, **config, "created_at": old["created_at"], "updated_at": now(),
-                      "next_sync_at": self._next_sync(config) if changed_schedule else old.get("next_sync_at")}
-            self._write("UPDATE sources SET body=? WHERE id=?", (json.dumps(source, ensure_ascii=False), source_id))
+            changed_full = any(config[k] != old.get(k) for k in ("enabled", "full_interval_days"))
+            old.pop("last_run", None)
+            source = {**old, **config, "updated_at": now(),
+                      "next_sync_at": self._next_sync(config) if changed_schedule else old.get("next_sync_at"),
+                      "next_full_at": self._next_full(config) if changed_full else old.get("next_full_at")}
+            new_entries = set(config["seed_urls"]) - set(old["seed_urls"])
+            with self.db:
+                if config["host"] != old["host"]:
+                    # History and imported catalog entries survive replacing a site.
+                    self.db.execute("DELETE FROM source_seen_pages WHERE source_id=?", (source_id,))
+                    self.db.execute("DELETE FROM source_listing_hints WHERE source_id=?", (source_id,))
+                    source.update(initial_full_pending=True, last_full_at=None, last_incremental_at=None)
+                elif new_entries:
+                    source["last_full_at"] = None
+                    if config["enabled"] and config["sync_interval_hours"]:
+                        source["next_sync_at"] = now()
+                self.db.execute("UPDATE sources SET body=? WHERE id=?", (json.dumps(source, ensure_ascii=False), source_id))
+        self.scheduler_wake.set()
         return self.get_source(source_id)
 
     def delete_source(self, source_id):
         with self.lock:
             self.get_source(source_id)
             self._assert_idle(source_id)
-            self._write("DELETE FROM sources WHERE id=?", (source_id,))
+            with self.db:
+                self.db.execute("DELETE FROM sources WHERE id=?", (source_id,))
+                self.db.execute("DELETE FROM source_seen_pages WHERE source_id=?", (source_id,))
+                self.db.execute("DELETE FROM source_listing_hints WHERE source_id=?", (source_id,))
         return {"id": source_id, "deleted": True, "cache_retained": True}
 
     @staticmethod
@@ -897,33 +992,47 @@ class ResourceSources:
         hours = source.get("sync_interval_hours", 0)
         return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(timespec="seconds") if hours and source["enabled"] else None
 
+    @staticmethod
+    def _next_full(source):
+        days = source.get("full_interval_days", 0)
+        return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(timespec="seconds") if days and source["enabled"] else None
+
     def _seed_frontier(self, run_id, source):
         for url in source["seed_urls"]:
             self.db.execute("INSERT OR IGNORE INTO source_frontier(run_id,url,depth,priority,state) VALUES (?,?,0,0,'pending')", (run_id, url))
 
-    def _prepare(self, source_id, trigger="manual"):
+    def _prepare(self, source_id, trigger="manual", mode=None):
         with self.lock:
             source = self.get_source(source_id)
             if not source["enabled"]:
                 raise ResourceError("资源站已停用", 409)
             self._assert_idle(source_id)
+            if mode is None:
+                mode = "full" if source["initial_full_pending"] else "incremental"
+            if mode not in ("full", "incremental", "limited"):
+                raise ResourceError("同步类型必须为 full、incremental 或 limited")
             run = {"id": uuid.uuid4().hex, "source_id": source_id, "status": "queued", "pages_fetched": 0,
                    "pages_attempted": 0, "items_found": 0, "items_saved": 0, "errors": [], "warnings": [],
                    "created_at": now(), "started_at": None, "finished_at": None, "bytes_fetched": 0}
-            run.update(phase="queued", mode=source["sync_mode"], trigger=trigger,
+            run.update(phase="queued", mode=mode, trigger=trigger, updated_at=now(),
                        current_url="", elapsed_seconds=0, active_since=None, incomplete=False, stop_reason="",
                        control_revision=0,
                        source_snapshot={k: v for k, v in source.items() if k != "last_run"})
             with self.db:
                 self._seed_frontier(run["id"], source)
-                self._save_run(run, force=True)
-                source["next_sync_at"] = self._next_sync(source)
+                self.db.execute("INSERT INTO source_runs VALUES (?,?,?,?)",
+                                (run["id"], source_id, run["status"], json.dumps(run, ensure_ascii=False)))
+                if mode == "full":
+                    source["initial_full_pending"] = False
+                    source["next_full_at"] = self._next_full(source)
+                if mode in ("full", "incremental"):
+                    source["next_sync_at"] = self._next_sync(source)
                 source.pop("last_run", None)
                 self.db.execute("UPDATE sources SET body=? WHERE id=?", (json.dumps(source, ensure_ascii=False), source_id))
             return source, run
 
-    def enqueue_sync(self, source_id):
-        source, run = self._prepare(source_id)
+    def enqueue_sync(self, source_id, mode=None):
+        source, run = self._prepare(source_id, mode=mode)
         self._start_worker()
         self.wake.set()
         return self.get_run(run["id"])
@@ -944,8 +1053,10 @@ class ResourceSources:
                 self.scheduler.start()
         self.wake.set()
 
-    def collect_source(self, source_id):
-        source, run = self._prepare(source_id)
+    def collect_source(self, source_id, mode=None):
+        if mode is None:
+            mode = self.get_source(source_id)["sync_mode"]
+        source, run = self._prepare(source_id, mode=mode)
         while not self.stop.is_set():
             self._collect(source, run)
             run = self._load_run(run["id"])
@@ -977,12 +1088,20 @@ class ResourceSources:
 
     def _schedule_due(self):
         with self.lock:
-            for source in self.list_sources():
-                due = source.get("next_sync_at")
-                if not source["enabled"] or not source["sync_interval_hours"] or not due or due > now():
+            for row in self.db.execute("SELECT body FROM sources").fetchall():
+                source = json.loads(row[0])
+                if not source["enabled"]:
+                    continue
+                if source["initial_full_pending"]:
+                    mode, trigger = "full", "initial"
+                elif source["next_full_at"] and source["next_full_at"] <= now():
+                    mode, trigger = "full", "scheduled"
+                elif source["next_sync_at"] and source["next_sync_at"] <= now():
+                    mode, trigger = "incremental", "scheduled"
+                else:
                     continue
                 try:
-                    self._prepare(source["id"], trigger="scheduled")
+                    self._prepare(source["id"], trigger=trigger, mode=mode)
                 except ResourceError as exc:
                     if exc.status != 409:
                         raise
@@ -1081,22 +1200,19 @@ class ResourceSources:
         """
         source = self.get_source(source_id)
         if not isinstance(items, list) or not 1 <= len(items) <= 30:
-            raise ResourceError("每次请选择 1–30 个百度资源")
+            raise ResourceError("每次请选择 1–30 个资源入口")
         prepared = []
         for value in items:
             if not isinstance(value, dict):
                 raise ResourceError("导入资源字段无效")
             source_url = canonical_url(value.get("source_url", ""), source["host"])
-            share_url = value.get("share_url", "")
-            share = baidu_share(share_url) if isinstance(share_url, str) else None
+            share = resource_link(value.get("share_url"), password=value.get("share_pwd"),
+                                  allow_direct=value.get("provider") == "direct")
             if not share:
-                raise ResourceError("仅可导入百度网盘分享")
-            password = value.get("share_pwd", share["share_pwd"])
-            if not isinstance(password, str) or (password and not re.fullmatch(r"[A-Za-z0-9]{4}", password)):
-                raise ResourceError("百度提取码应为 4 位字母或数字")
+                raise ResourceError("资源链接或提取码无效")
             identity = hashlib.sha256((source_id + "\0" + source_url + "\0" + share["share_url"]).encode()).hexdigest()[:24]
             item = {"id": "source-" + identity, "source_id": source_id, "source_name": source["name"],
-                    "source_url": source_url, **share, "share_pwd": password, "collected_at": now()}
+                    "source_url": source_url, **share, "collected_at": now()}
             for key, maximum, default in (("title", 300, "未命名资源"), ("platform", 40, "待识别"),
                                            ("description", 1200, ""), ("title_id", 40, ""),
                                            ("option_label", 500, ""), ("format_hint", 40, "unknown")):
@@ -1160,40 +1276,59 @@ class ResourceSources:
         run["bytes_fetched"] += result.bytes_fetched if result.bytes_fetched is not None else len(result.body)
         return result
 
-    def _qr_shares(self, page, url, source, run):
+    def _qr_shares(self, page, url, source, run, hinted_only=False):
         host = source["host"]
         selected = []
         for image in page["images"]:
-            label = " ".join(str(image.get(k, "")) for k in ("alt", "class", "id", "url")).lower()
+            if image.get("qr_literal"):
+                continue
+            src = image["url"]
+            inline = src[:11].lower().startswith("data:image/")
+            label = " ".join(str(image.get(k, "")) for k in ("alt", "class", "id")).lower()
+            if not inline:
+                label += " " + src.lower()
             if any(x in label for x in ("avatar", "logo", "emoji")):
                 continue
-            inline = image["url"].startswith("data:image/")
-            hint = any(x in label for x in ("qr", "二维码", "百度", "baidu"))
+            hint = image.get("qr_hint") or any(x in label for x in ("qr", "二维码", "百度", "baidu", "夸克", "网盘"))
+            if hinted_only and not hint:
+                continue
+            if "svg_position" in image and not hint and len(src) < 1000:
+                continue  # Small unlabeled inline icons are common in page navigation.
             try:
-                candidate = image["url"] if inline else canonical_url(urljoin(url, image["url"]), host)
+                candidate = src if inline else canonical_url(urljoin(url, src), host)
             except ResourceError:
                 continue
-            selected.append((0 if inline else 1 if hint else 2, candidate, image["position"]))
+            priority = (0 if hint else 2) + (0 if inline else 1)
+            selected.append((priority, candidate, image))
         seen = set()
         shares = []
-        for _, candidate, position in sorted(selected, key=lambda x: x[0]):
+        known = {item["share_url"] for item in page["shares"]}
+        for _, candidate, image in sorted(selected, key=lambda x: x[0]):
             if candidate in seen:
                 continue
             seen.add(candidate)
             if len(seen) > 4:
                 break
             try:
-                if candidate.startswith("data:"):
-                    match = re.fullmatch(r"data:image/(?:png|jpeg|webp|gif);base64,([A-Za-z0-9+/=\s]+)", candidate)
-                    if not match or len(match[1]) > 3 * 1024 * 1024:
+                if candidate[:5].lower() == "data:":
+                    header, sep, content = candidate.partition(",")
+                    if not sep or len(content) > 3 * 1024 * 1024:
                         continue
-                    data = base64.b64decode(re.sub(r"\s", "", match[1]), validate=True)
+                    if re.fullmatch(r"data:image/svg\+xml(?:;charset=(?:utf-8|us-ascii)|;utf8)?", header, re.I):
+                        data = unquote_to_bytes(content)
+                    elif re.fullmatch(r"data:image/(?:svg\+xml|png|jpeg|webp|gif)(?:;charset=(?:utf-8|us-ascii))?;base64", header, re.I):
+                        data = base64.b64decode(re.sub(r"\s", "", content), validate=True)
+                    else:
+                        continue
                 else:
-                    data = self._fetch(candidate, "image", run, host).body
-                context = page["text"][max(0, position - 80):position + 200]
+                    data = self._fetch(candidate, "qr", run, host).body
+                position = image["position"]
+                context = image.get("qr_context") or page["text"][max(0, position - 80):position + 200]
                 for value in self.qr_decoder(data):
-                    share = baidu_share(value, context)
-                    if share:
+                    share = resource_link(value, context)
+                    if share and share["share_url"] not in known:
+                        known.add(share["share_url"])
+                        share.update(image.get("qr_variant", {}))
                         shares.append(share)
             except _CrawlControl:
                 raise
@@ -1264,6 +1399,69 @@ class ResourceSources:
             if self.stop.is_set() and not self.worker:
                 self._close_db()
 
+    def _queue_links(self, source, run, current_url, depth, links):
+        """Queue new or changed articles; dated lists stop at known content."""
+        from source_discovery import PAGINATION
+        incremental = run["mode"] == "incremental"
+        parsed = urlsplit(current_url)
+        listing = parsed.path.rstrip("/") or "/"
+        pagination = PAGINATION.fullmatch(listing)
+        listing = (pagination["root"] or "/") if pagination else listing
+        page_number = int(pagination["number"]) if pagination else 1
+        articles = {}
+        for link in links:
+            if link["kind"] != "article":
+                continue
+            url = link["url"]
+            visited = self.db.execute("SELECT dirty FROM source_seen_pages WHERE source_id=? AND url=?",
+                                      (source["id"], url)).fetchone()
+            hint = link.get("hint", "")
+            if hint:
+                key = (source["id"], listing, url)
+                old = self.db.execute("SELECT hint FROM source_listing_hints WHERE source_id=? AND listing=? AND url=?", key).fetchone()
+                if old and old[0] != hint and visited:
+                    self.db.execute("UPDATE source_seen_pages SET dirty=1 WHERE source_id=? AND url=?", (source["id"], url))
+                    visited = (1,)
+                if not old or old[0] != hint:
+                    self.db.execute("INSERT OR REPLACE INTO source_listing_hints VALUES (?,?,?,?)", (*key, hint))
+            articles[url] = not visited or bool(visited[0])
+        for link in links:
+            try:
+                url = canonical_url(link["url"], source["host"])
+            except ResourceError:
+                continue
+            state = "pending"
+            if incremental:
+                if link["kind"] == "article" and not articles[url]:
+                    state = "skipped"
+                elif link["kind"] == "pagination":
+                    next_page = PAGINATION.fullmatch(urlsplit(url).path.rstrip("/"))
+                    if (not next_page or (next_page["root"] or "/") != listing
+                            or int(next_page["number"]) != page_number + 1):
+                        continue
+                    if articles and not any(articles.values()) and self.db.execute(
+                            "SELECT 1 FROM source_seen_pages WHERE source_id=? AND url=?", (source["id"], url)).fetchone():
+                        continue
+            self.db.execute("""INSERT INTO source_frontier(run_id,url,depth,priority,state) VALUES (?,?,?,?,?)
+                ON CONFLICT(run_id,url) DO UPDATE SET state='pending'
+                WHERE source_frontier.state='skipped' AND excluded.state='pending'""",
+                            (run["id"], url, depth + 1, link["priority"], state))
+
+    def _record_completed_scan(self, run):
+        if run["status"] != "completed" or run.get("mode") not in ("full", "incremental") or not run.get("finished_at"):
+            return
+        row = self.db.execute("SELECT body FROM sources WHERE id=?", (run["source_id"],)).fetchone()
+        if not row:
+            return
+        source = json.loads(row[0])
+        if run["mode"] == "full":
+            source["last_full_at"] = run["finished_at"]
+            source["next_full_at"] = self._next_full(source)
+        else:
+            source["last_incremental_at"] = run["finished_at"]
+        source["next_sync_at"] = self._next_sync(source)
+        self.db.execute("UPDATE sources SET body=? WHERE id=?", (json.dumps(source, ensure_ascii=False), source["id"]))
+
     def _collect_serial(self, source, run):
         # Reload after taking collection_lock: pause/cancel may have happened
         # while this run was waiting for a previous batch.
@@ -1274,7 +1472,8 @@ class ResourceSources:
         run.update(status="running", phase="fetching", started_at=run.get("started_at") or now(),
                    active_since=time.time())
         self._save_run(run)
-        full = source.get("sync_mode", "limited") == "full"
+        run.setdefault("mode", source.get("sync_mode", "limited"))
+        full = run["mode"] in ("full", "incremental")
         batch_pages = 0
         try:
             while batch_pages < self.BATCH_PAGES and not self.stop.is_set():
@@ -1306,16 +1505,25 @@ class ResourceSources:
                 try:
                     response = self._fetch(url, "html", run, source["host"])
                     document = decode_html(response)
-                    page = parse_page(document, response.url)
-                    if full:
-                        from source_discovery import is_resource_article
-                        if not is_resource_article(document, response.url, source["host"]):
-                            page.update(shares=[], images=[], cover_urls=[])
+                    content = hashlib.sha256(response.body)
+                    content.update(json.dumps([response.url, source["qr_enabled"], full]).encode())
+                    fingerprint = content.hexdigest()
+                    unchanged = False
+                    if run["mode"] == "incremental":
+                        with self.lock:
+                            previous = self.db.execute("SELECT content_hash FROM source_seen_pages WHERE source_id=? AND url=?",
+                                                       (source["id"], url)).fetchone()
+                        unchanged = previous and previous[0] == fingerprint
+                    from source_discovery import is_resource_article
+                    if unchanged or (full and not is_resource_article(document, response.url, source["host"])):
+                        page = {"shares": [], "images": [], "cover_urls": [], "text": ""}
+                    else:
+                        page = parse_page(document, response.url)
                     run["pages_fetched"] += 1
                     run["phase"] = "processing"
                     shares = list(page["shares"])
-                    if source["qr_enabled"] and not shares:
-                        shares += self._qr_shares(page, response.url, source, run)
+                    if source["qr_enabled"]:
+                        shares += self._qr_shares(page, response.url, source, run, hinted_only=bool(shares))
                     shares = list({x["share_url"]: x for x in shares}.values())
                     cover = self._cover(page, run) if shares else ""
                     for share in shares[:30]:
@@ -1341,23 +1549,19 @@ class ResourceSources:
                         run["items_found"] += 1
                         run["items_saved"] += 1
                     if len(shares) > 30:
-                        run["warnings"].append("单页最多导入 30 个百度分享，其余未处理")
+                        run["warnings"].append("单页最多导入 30 个资源入口，其余未处理")
                         run["incomplete"] = True
                     from source_discovery import discover_links
-                    links = discover_links(document, response.url, source["host"], full=full)
+                    links = discover_links(document, response.url, source["host"], full=full, include_hints=True)
                     with self.lock, self.db:
                         if full or depth < source["max_depth"]:
-                            for link in links:
-                                try:
-                                    next_url = canonical_url(link["url"], source["host"])
-                                except ResourceError:
-                                    continue
-                                self.db.execute("INSERT OR IGNORE INTO source_frontier(run_id,url,depth,priority,state) VALUES (?,?,?,?,'pending')",
-                                                (run["id"], next_url, depth + 1, link["priority"]))
+                            self._queue_links(source, run, response.url, depth, links)
                         elif links:
                             run["incomplete"] = True
                             run["stop_reason"] = "已达到配置的链接深度"
                         self.db.execute("UPDATE source_frontier SET state='visited',error=NULL WHERE run_id=? AND url=?", (run["id"], url))
+                        self.db.execute("INSERT OR REPLACE INTO source_seen_pages(source_id,url,dirty,content_hash) VALUES (?,?,0,?)",
+                                        (source["id"], url, fingerprint))
                     if self._frontier_counts(run["id"])["pages_discovered"] >= run.get("frontier_limit", self.FRONTIER_SAFETY_LIMIT):
                         run.update(status="paused", phase="paused", incomplete=True, stop_reason="已达到队列安全阈值；所有已发现地址已保留，请检查站点后恢复")
                         break
@@ -1384,8 +1588,8 @@ class ResourceSources:
                 # Rotate a completed batch to the tail without losing its
                 # frontier. On shutdown queued is recovered automatically.
                 run.update(status="queued", phase="queued")
-            if run["status"] in self.TERMINAL and not run["items_found"] and run["pages_fetched"]:
-                run["warnings"].append("公开 HTML/图片中未找到百度分享；登录、验证码或动态交互内容未绕过")
+            if run["mode"] != "incremental" and run["status"] in self.TERMINAL and not run["items_found"] and run["pages_fetched"]:
+                run["warnings"].append("公开页面及二维码中未找到支持的资源链接")
         except Exception as exc:
             run.update(status="paused", phase="paused", incomplete=True, stop_reason="采集异常，已保留队列；可恢复重试")
             run["errors"] = (run["errors"] + [{"url": "", "message": message(exc)}])[-100:]

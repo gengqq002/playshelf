@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version tag (for example 0.1.4)
+        description: Version tag (for example 0.2.0)
         required: true
-        default: '0.1.4'
+        default: '0.2.0'
 
 permissions:
   contents: read

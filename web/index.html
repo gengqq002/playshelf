@@ -32,7 +32,7 @@
       <a class="brand" href="#library" data-page="library"><span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span><span>PlayShelf<small>你的私人游戏商店</small></span></a>
       <p class="nav-caption">工作空间</p>
       <nav class="nav-list">
-        <button class="nav-item active" data-page="library" aria-current="page"><span data-icon="library"></span><span>网盘资源库</span><span class="nav-index">01</span></button>
+        <button class="nav-item active" data-page="library" aria-current="page"><span data-icon="library"></span><span>游戏资源库</span><span class="nav-index">01</span></button>
         <button class="nav-item" data-page="console"><span data-icon="console"></span><span>主机游戏</span><span class="nav-index">02</span></button>
         <button class="nav-item" data-page="jobs"><span data-icon="download"></span><span>下载任务</span><span id="nav-jobs-count" class="nav-count" hidden>0</span><span class="nav-index">03</span></button>
         <button class="nav-item" data-page="sources"><span data-icon="globe"></span><span>资源站</span><span class="nav-index">04</span></button>
@@ -49,7 +49,7 @@
       <main id="main-content" tabindex="-1">
         <div id="connection-error" class="notice error-notice" role="alert" hidden></div>
         <section id="page-library" class="page page-library" aria-labelledby="library-heading">
-          <div class="page-heading"><div><p class="eyebrow">YOUR PRIVATE COLLECTION</p><h1 id="library-heading">网盘资源库<span class="heading-dot">.</span></h1><p class="page-description">从百度网盘选择游戏安装包。主机已经安装的游戏，请前往“主机游戏”查看。</p></div><div class="page-heading-actions"><button id="remote-search-button" type="button" class="button secondary"><span data-icon="search"></span>搜索资源站</button><button id="add-resource-button" class="button primary"><span data-icon="plus"></span>添加资源</button></div></div>
+          <div class="page-heading"><div><p class="eyebrow">YOUR PRIVATE COLLECTION</p><h1 id="library-heading">游戏资源库<span class="heading-dot">.</span></h1><p class="page-description">按游戏查看安装包、网盘分享和下载链接。已安装的游戏可在“主机游戏”查看。</p></div><div class="page-heading-actions"><button id="remote-search-button" type="button" class="button secondary"><span data-icon="search"></span>搜索资源站</button><button id="add-resource-button" class="button primary"><span data-icon="plus"></span>添加资源</button></div></div>
           <div class="library-overview"><div class="overview-intro"><span class="overview-icon" data-icon="console"></span><div><strong>从资源到主机，一处完成</strong><p>每款游戏集中展示，选择版本与安装格式后下载。</p></div></div><div class="overview-meta"><span>NAS 可用空间</span><strong id="library-free-space" class="mono">—</strong></div><div class="overview-meta"><span>游戏数量</span><strong id="library-resource-count" class="mono">—</strong></div></div>
           <div class="library-toolbar"><div id="platform-filters" class="segmented" role="group" aria-label="筛选游戏平台"><button class="selected" type="button" data-platform="all" aria-pressed="true">全部游戏</button><button type="button" data-platform="PS5" aria-pressed="false">PS5</button><button type="button" data-platform="PS4" aria-pressed="false">PS4</button></div><label class="search-field"><span data-icon="search"></span><span class="sr-only">搜索游戏</span><input id="catalog-search" type="search" placeholder="搜索游戏或编号" autocomplete="off"><span class="search-hint" aria-hidden="true">⌕</span></label></div>
           <div class="catalog-format-toolbar"><div class="segmented format-filters" role="group" aria-label="筛选安装格式"><button type="button" class="selected" data-format="all" aria-pressed="true">全部安装格式</button><button type="button" data-format="PKG" aria-pressed="false"><span class="format-dot pkg"></span>PKG</button><button type="button" data-format="FPKG" aria-pressed="false"><span class="format-dot fpkg"></span>FPKG</button></div><label class="checkbox-label"><input id="catalog-show-unknown" type="checkbox"><span>显示格式待确认的资源</span></label></div>
@@ -77,9 +77,9 @@
         </section>
 
         <section id="page-sources" class="page" aria-labelledby="sources-heading" hidden>
-          <div class="page-heading"><div><p class="eyebrow">CONNECT YOUR SOURCES</p><h1 id="sources-heading">资源站<span class="heading-dot">.</span></h1><p class="page-description">配置资源目录，同步游戏资料与封面。只收录百度网盘分享。</p></div><button id="add-source-button" class="button primary"><span data-icon="plus"></span>配置资源站</button></div>
+          <div class="page-heading"><div><p class="eyebrow">CONNECT YOUR SOURCES</p><h1 id="sources-heading">资源站<span class="heading-dot">.</span></h1><p class="page-description">配置资源站，共享链接、磁力和种子会随游戏资料一起入库。</p></div><button id="add-source-button" class="button primary"><span data-icon="plus"></span>配置资源站</button></div>
           <div id="sources-page-error" class="notice error-notice" role="alert" hidden></div>
-          <div class="source-explainer"><span data-icon="globe"></span><div><strong>先同步目录，再选择下载</strong><p>同步会把游戏资料与百度分享加入网盘资源库，不会自动下载游戏。封面会缓存到 NAS。</p></div><button type="button" class="button text-button" data-page="library">查看资源库<span data-icon="arrow-right"></span></button></div>
+          <div class="source-explainer"><span data-icon="globe"></span><div><strong>先同步目录，再选择下载</strong><p>首次扫描整站，之后按计划检查更新。游戏资料和封面缓存在 NAS。</p></div><button type="button" class="button text-button" data-page="library">查看资源库<span data-icon="arrow-right"></span></button></div>
           <div id="source-list" class="source-list" aria-live="polite"></div>
         </section>
 
@@ -152,7 +152,7 @@
   <dialog id="remote-search-dialog" class="modal-dialog remote-search-dialog" aria-labelledby="remote-search-title">
     <header class="dialog-header"><div><span class="eyebrow">SEARCH YOUR SOURCES</span><h2 id="remote-search-title">搜索资源站</h2></div><button type="button" class="icon-button" data-close-dialog="remote-search-dialog" aria-label="关闭资源站搜索"><span data-icon="close"></span></button></header>
     <div class="dialog-body remote-search-body">
-      <p class="dialog-intro">主动搜索已启用的资源站。选中结果加入资源库后，NAS 会读取该详情页的百度分享与封面，不会自动下载游戏。</p>
+      <p class="dialog-intro">选择站点并搜索。将结果加入资源库时，会同时保存详情页的网盘分享、下载链接和封面。</p>
       <form id="remote-search-form"><label for="remote-search-query">游戏名称或关键词</label><div class="remote-search-input-row"><input id="remote-search-query" type="search" maxlength="120" required autocomplete="off" placeholder="例如：生化危机"><button id="remote-search-submit" type="submit" class="button primary"><span data-icon="search"></span>搜索</button></div><fieldset class="remote-source-fieldset"><legend>搜索范围 · 已启用的资源站</legend><div id="remote-source-options" class="remote-source-options"></div></fieldset></form>
       <p id="remote-search-error" class="field-error" role="alert" hidden></p>
       <div id="remote-search-status" class="remote-search-status" role="status"></div><div id="remote-search-source-status" class="remote-search-source-status"></div>
@@ -166,16 +166,20 @@
     <form id="source-form">
       <header class="dialog-header"><div><span class="eyebrow">SOURCE SETTINGS</span><h2 id="source-dialog-title">配置资源站</h2></div><button type="button" class="icon-button" data-close-dialog="source-dialog" aria-label="关闭资源站配置"><span data-icon="close"></span></button></header>
       <div class="dialog-body">
-        <p class="dialog-intro">同步游戏资料、封面和百度网盘入口。同步任务在 NAS 后台运行，与游戏下载任务分开管理。</p>
+        <p class="dialog-intro">首次启用后在 NAS 后台全量扫描。每日增量检查列表中的新增或更新，定期全量可补查旧文章。</p>
         <div class="form-field"><label for="source-name">资源站名称</label><input id="source-name" maxlength="100" required placeholder="例如：奥德彪计划"></div>
         <div class="form-field"><label for="source-url">站点 / 分类 / 文章地址</label><textarea id="source-url" rows="3" maxlength="8000" required placeholder="https://2468c.com/"></textarea><p class="field-hint">每行一个地址，同一资源站内可配置多个入口。</p></div>
-        <div class="form-field"><label for="source-sync-mode">同步范围</label><select id="source-sync-mode" aria-describedby="source-mode-hint"><option value="limited">限定页数</option><option value="full">全站资源</option></select><p id="source-mode-hint" class="field-hint"></p></div>
+        <details><summary>手动限定扫描的页数和深度</summary>
         <div id="source-limit-fields" class="source-form-row">
           <div class="form-field"><label for="source-max-pages">每次最多扫描页数</label><input id="source-max-pages" type="number" min="1" max="5000" value="2" required aria-describedby="source-page-limit-hint"><p id="source-page-limit-hint" class="field-hint">1–5000 页，包含首页 / 列表和详情页，需留出详情页数量。</p></div>
           <div class="form-field"><label for="source-max-depth">链接跟进层数</label><input id="source-max-depth" type="number" min="0" max="100" value="1" required aria-describedby="source-depth-hint"><p id="source-depth-hint" class="field-hint">从首页采集建议深度 1；深度 0 只解析指定页面。</p></div>
         </div>
-        <div class="form-field"><label for="source-sync-interval">定时同步</label><select id="source-sync-interval" aria-describedby="source-schedule-hint"><option value="0">仅手动同步</option><option value="1">每 1 小时</option><option value="6">每 6 小时</option><option value="12">每 12 小时</option><option value="24">每 24 小时</option></select><p id="source-schedule-hint" class="field-hint">由 NAS 定时执行，无需保持网页打开。已有运行或暂停任务时不会重复创建。</p><p id="source-next-sync" class="field-hint"></p></div>
-        <label class="checkbox-label"><input id="source-enabled" type="checkbox" checked><span>启用此资源站</span></label><label class="checkbox-label"><input id="source-qr-enabled" type="checkbox"><span>识别页面中的二维码分享入口</span></label><p id="source-form-error" class="field-error" role="alert" hidden></p>
+        </details>
+        <div class="source-form-row">
+          <div class="form-field"><label for="source-sync-interval">增量检测</label><select id="source-sync-interval"><option value="24">每天一次</option><option value="0">关闭</option></select></div>
+          <div class="form-field"><label for="source-full-interval">定期全量扫描</label><select id="source-full-interval"><option value="0">仅首次</option><option value="7">每 7 天</option><option value="14">每 14 天</option><option value="30">每 30 天</option></select></div>
+        </div><p id="source-next-sync" class="field-hint"></p>
+        <label class="checkbox-label"><input id="source-enabled" type="checkbox" checked><span>启用此资源站</span></label><label class="checkbox-label"><input id="source-qr-enabled" type="checkbox"><span>识别二维码中的资源链接（含 SVG）</span></label><p id="source-form-error" class="field-error" role="alert" hidden></p>
       </div>
       <footer class="dialog-footer"><button type="button" class="button secondary" data-close-dialog="source-dialog">取消</button><button id="source-save-button" type="submit" class="button primary">保存配置<span data-icon="check"></span></button></footer>
     </form>
@@ -183,7 +187,23 @@
 
   <dialog id="confirm-dialog" class="modal-dialog confirm-dialog" aria-labelledby="confirm-dialog-title"><form id="confirm-form"><header class="dialog-header"><div><span class="eyebrow">REVIEW BEFORE CONTINUING</span><h2 id="confirm-dialog-title">确认操作</h2></div><button type="button" class="icon-button" data-close-dialog="confirm-dialog" aria-label="关闭操作预览"><span data-icon="close"></span></button></header><div class="dialog-body"><p id="confirm-intro" class="dialog-intro"></p><div id="confirm-preview" class="confirm-preview"></div><div id="confirm-warnings" class="confirm-warnings"></div><label class="checkbox-label confirm-acknowledgement"><input id="confirm-ack" type="checkbox"><span id="confirm-ack-label">我已核对上述对象，确认执行此操作</span></label><p id="confirm-error" class="field-error" role="alert" hidden></p></div><footer class="dialog-footer"><button type="button" class="button secondary" data-close-dialog="confirm-dialog">取消</button><button id="confirm-submit-button" type="submit" class="button danger" disabled>确认执行</button></footer></form></dialog>
 
-  <dialog id="add-dialog" class="modal-dialog" aria-labelledby="add-dialog-title"><form id="add-resource-form"><header class="dialog-header"><div><span class="eyebrow">NEW RESOURCE</span><h2 id="add-dialog-title">添加游戏资源</h2></div><button type="button" class="icon-button" data-close-dialog="add-dialog" aria-label="关闭添加资源"><span data-icon="close"></span></button></header><div class="dialog-body"><p class="dialog-intro">保存百度网盘分享信息，之后可以浏览并选择安装包。</p><div class="form-field"><label for="resource-title">游戏名称 <span class="required">*</span></label><input id="resource-title" name="title" maxlength="180" required placeholder="例如：我的游戏"></div><div class="form-field"><label for="resource-share">百度网盘分享链接 <span class="required">*</span></label><input id="resource-share" name="share_url" type="url" maxlength="2000" required placeholder="https://pan.baidu.com/s/…"><p class="field-hint">支持带 pwd 参数的链接，会自动填入提取码。</p></div><div class="form-field"><label for="resource-password">提取码</label><input id="resource-password" name="share_pwd" maxlength="32" autocomplete="off" placeholder="例如：abcd"></div><div class="form-field"><label for="resource-source">来源页面 <span class="optional">选填</span></label><input id="resource-source" name="source_url" type="url" maxlength="2000" placeholder="https://…"></div><p id="add-error" class="field-error" role="alert" hidden></p></div><footer class="dialog-footer"><button type="button" class="button secondary" data-close-dialog="add-dialog">取消</button><button id="add-submit-button" type="submit" class="button primary">添加到资源库<span data-icon="plus"></span></button></footer></form></dialog>
+  <dialog id="add-dialog" class="modal-dialog" aria-labelledby="add-dialog-title">
+    <form id="add-resource-form">
+      <header class="dialog-header"><h2 id="add-dialog-title">添加游戏资源</h2><button type="button" class="icon-button" data-close-dialog="add-dialog" aria-label="关闭添加资源"><span data-icon="close"></span></button></header>
+      <div class="dialog-body">
+        <div class="form-field"><label for="resource-input-kind">添加方式</label><select id="resource-input-kind"><option value="link">粘贴资源链接</option><option value="torrent">上传本地种子文件</option></select></div>
+        <div class="form-field"><label for="resource-title">游戏名称</label><input id="resource-title" maxlength="180" required></div>
+        <div id="resource-link-fields">
+          <div class="form-field"><label for="resource-share">资源链接</label><input id="resource-share" type="url" maxlength="8192" required placeholder="https://… 或 magnet:?xt=…"><p class="field-hint">支持百度、夸克、115 分享、文件直链、磁力链接和种子地址。</p></div>
+          <div class="form-field"><label for="resource-password">网盘提取码 <span class="optional">选填</span></label><input id="resource-password" maxlength="32" autocomplete="off"></div>
+        </div>
+        <div id="resource-file-field" class="form-field" hidden><label for="resource-file">种子文件</label><input id="resource-file" type="file" accept=".torrent,application/x-bittorrent" required disabled><p class="field-hint">最大 8 MiB，添加后可从资源库保存原文件。</p></div>
+        <div class="form-field"><label for="resource-source">来源页面 <span class="optional">选填</span></label><input id="resource-source" type="url" maxlength="2000" placeholder="https://…"></div>
+        <p id="add-error" class="field-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><button type="button" class="button secondary" data-close-dialog="add-dialog">取消</button><button id="add-submit-button" type="submit" class="button primary">添加到资源库<span data-icon="plus"></span></button></footer>
+    </form>
+  </dialog>
 
   <dialog id="console-connection-dialog" class="modal-dialog console-connection-dialog" aria-labelledby="console-connection-title">
     <header class="dialog-header"><div><p class="eyebrow">CONNECT YOUR PLAYSTATION</p><h2 id="console-connection-title">连接 PS5</h2></div><button type="button" class="icon-button" data-close-dialog="console-connection-dialog" aria-label="关闭 PS5 连接向导"><span data-icon="close"></span></button></header>

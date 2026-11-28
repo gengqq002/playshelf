@@ -32,7 +32,7 @@ ROOT_SOURCE = {
     "cloud_accounts.py", "cloud_authorization.py", "cloud_control.py", "cloud_settings.py",
     "console_manager.py", "console_connection.py", "fnos_download.py", "fnos_store.py", "resource_search.py",
     "resource_sources.py", "run.py", "server.py", "site_2468c_adapter.py",
-    "source_discovery.py",
+    "source_discovery.py", "qr_svg.py", "resource_links.py", "torrent_files.py",
 }
 BLOCKED_COMPONENTS = {
     ".git", "state", "data", "downloads", "bdpan-config", "fnos-auth", "fnos-tools",

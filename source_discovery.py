@@ -12,6 +12,7 @@ import unicodedata
 from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
 from site_2468c_adapter import Parser
+from resource_links import download_anchor, resource_link
 
 
 KNOWN_HOSTS = {"2468c.com", "www.2468c.com"}
@@ -172,7 +173,7 @@ def _known_page_links(page, base_path, full):
     pagination = PAGINATION.fullmatch(base_path)
     root = (pagination["root"] or "/") if pagination else base_path
     allow_cards = root in SITE_INDEXES - {"/"} or (root == "/" and not full)
-    scoped = set()
+    scoped = {}
     if allow_cards:
         for card in tree.walk():
             categories = set(card.attrs.get("class", "").split())
@@ -186,8 +187,11 @@ def _known_page_links(page, base_path, full):
                 continue
             anchors = [n for n in headings[0].walk() if n.tag == "a" and n.attrs.get("href")]
             if len(anchors) == 1 and anchors[0].text().strip():
-                scoped.add(id(anchors[0]))
-    return [{"url": n.attrs["href"], "text": "", "scoped_article": id(n) in scoped}
+                # Use stable listing metadata; view counts and relative dates
+                # in the rest of the card change even without an article edit.
+                dates = [n.attrs["datetime"] for n in card.walk() if n.tag == "time" and n.attrs.get("datetime")]
+                scoped[id(anchors[0])] = " ".join([anchors[0].text().strip(), *dates])
+    return [{"url": n.attrs["href"], "text": scoped.get(id(n), ""), "scoped_article": id(n) in scoped}
             for n in tree.walk() if n.tag == "a" and n.attrs.get("href")]
 
 
@@ -233,7 +237,7 @@ def is_resource_article(document, url, host):
     return False
 
 
-def discover_links(page, base_url, host, full=True):
+def discover_links(page, base_url, host, full=True, include_hints=False):
     """Return all observed candidates as {url,kind,priority}, ordered stably.
 
     Priorities: index=0, pagination=10, article=20. No total-page/depth bound is
@@ -273,10 +277,18 @@ def discover_links(page, base_url, host, full=True):
             if name == "pagination" and PAGINATION.fullmatch(path)["root"] == "":
                 continue
         candidate = _render(target_scheme, host, path)
-        if candidate == canonical_base or candidate in result:
+        if candidate == canonical_base:
+            continue
+        hint = " ".join(str(link.get("text", "")).split())[:1000] if include_hints and name == "article" else ""
+        if candidate in result:
+            # Many listings link the thumbnail first, then the title.
+            if hint and not result[candidate].get("hint"):
+                result[candidate]["hint"] = hint
             continue
         result[candidate] = {"url": candidate, "kind": name,
                              "priority": {"index": 0, "pagination": 10, "article": 20}[name]}
+        if include_hints and name == "article":
+            result[candidate]["hint"] = hint
     return sorted(result.values(), key=lambda item: item["priority"])
 
 
@@ -376,6 +388,19 @@ def parse_search_results(document, url, host):
         anchors = [n for n in headings[0].walk() if n.tag == "a" and n.attrs.get("href")]
         if len(anchors) != 1 or not title:
             continue
+        if host not in KNOWN_HOSTS:
+            try:
+                resource = resource_link(urljoin(url, anchors[0].attrs["href"]), article.text()[:2000],
+                                         allow_direct=download_anchor(anchors[0].text(), anchors[0].attrs))
+            except ValueError:
+                resource = None
+            if resource:
+                # The search result itself is the source. Never visit or crawl
+                # an external share, binary file or magnet as an HTML article.
+                results.setdefault(resource["share_url"], {"title": title, "url": url,
+                    "platform": " / ".join(platforms) if platforms else "待识别",
+                    "resource": resource, "cover_url": ""})
+                continue
         try:
             scheme, _, target, target_query = _url(anchors[0].attrs["href"], url, host)
         except DiscoveryError:
@@ -384,7 +409,7 @@ def parse_search_results(document, url, host):
             continue
         if host in KNOWN_HOSTS and not re.fullmatch(r"/\d+\.html", target):
             continue
-        if re.search(r"\.(?:jpg|png|gif|webp|svg|pdf|zip|rar|7z|pkg|fpkg|exe)$", target, re.I):
+        if re.search(r"\.(?:jpg|png|gif|webp|svg|pdf|zip|rar|7z|pkg|fpkg|torrent|exe)$", target, re.I):
             continue
         article_url = _render(scheme, host, target)
         if article_url in results:

@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from resource_sources import ResourceSources, ResourceError, FetchResult
 from resource_search import ResourceSearch
+from catalog_view import build_catalog_view
+from resource_links import resource_link
 from source_discovery import build_search_url
 
 
@@ -108,12 +110,76 @@ class SearchCase(unittest.TestCase):
         self.assertEqual(again["import_status"], "imported")
         self.assertEqual(self.fetcher.calls, before)
 
+    def test_mixed_detail_import_retains_channels_passwords_and_file_links(self):
+        magnet = "magnet:?xt=urn:btih:" + "a" * 40 + "&dn=Demo&tr=udp%3A%2F%2Ftracker.example.org"
+        file = "https://cdn.example.org/Demo.fpkg?signature=abc%2Fdef&index=1"
+        self.fetcher.pages[HOST + "/1.html"] = (
+            '<h1>PS5 Demo</h1><p><a href="https://pan.quark.cn/s/example?pwd=ab12">夸克</a></p>'
+            '<p>https://115.com/s/TestShare 提取码：ef34</p>'
+            f'<p><a href="{file.replace("&", "&amp;")}">FPKG</a></p>'
+            f'<p>{magnet.replace("&", "&amp;")}</p>'
+            '<p><a href="/files/demo.torrent">种子</a></p>')
+        job = self.wait(self.search.enqueue({"query": "游戏"}))
+        self.search.import_result(job["id"], job["results"][0]["id"])
+        self.wait(job, lambda j: j["results"][0]["import_status"] == "imported")
+        group, = build_catalog_view(list(self.catalog.values()))["games"]
+        variants = {item["provider"]: item for item in group["variants"]}
+        self.assertCountEqual(variants, ["quark", "115", "direct", "magnet", "torrent"])
+        self.assertEqual(variants["quark"]["share_pwd"], "ab12")
+        self.assertEqual(variants["115"]["share_pwd"], "ef34")
+        self.assertEqual(variants["direct"]["share_url"], file)
+        self.assertEqual(variants["direct"]["package_formats"], ["FPKG"])
+        self.assertEqual(variants["magnet"]["share_url"], magnet)
+        self.assertEqual(variants["torrent"]["share_url"], HOST + "/files/demo.torrent")
+        self.assertEqual({v["source_url"] for v in variants.values()}, {HOST + "/1.html"})
+        self.assertEqual(self.fetcher.calls, [self.url, HOST + "/1.html"])
+
+    def test_search_card_with_external_file_imports_without_fetching_the_file(self):
+        file = "https://cdn.example.org/content?filename=Demo.torrent"
+        html = results_html(count=1).replace("/1.html", file)
+        self.fetcher.pages[self.url] = html
+        job = self.wait(self.search.enqueue({"query": "游戏"}))
+        result, = job["results"]
+        self.search.import_result(job["id"], result["id"])
+        self.wait(job, lambda j: j["results"][0]["import_status"] == "imported")
+        item, = self.catalog.values()
+        self.assertEqual(item["provider"], "torrent")
+        self.assertEqual(item["share_url"], file)
+        self.assertEqual(item["source_url"], self.url)
+        self.assertEqual(self.fetcher.calls, [self.url])
+
+    def test_opaque_signed_link_requires_explicit_download_action(self):
+        direct = "https://cdn.example.org/download?id=synthetic&sig=a%2Fb"
+        self.assertIsNone(resource_link(direct))
+        self.assertEqual(resource_link(direct, allow_direct=True)["share_url"], direct)
+        self.fetcher.pages[HOST + "/1.html"] = (
+            '<header><a href="/downloads">下载</a></header><h1>PS4 Demo</h1>'
+            '<a href="/news">其他新闻</a><a href="' + direct.replace("&", "&amp;") + '">下载文件</a>')
+        job = self.wait(self.search.enqueue({"query": "游戏"}))
+        self.search.import_result(job["id"], job["results"][0]["id"])
+        self.wait(job, lambda j: j["results"][0]["import_status"] == "imported")
+        item, = build_catalog_view(list(self.catalog.values()))["items"]
+        self.assertEqual((item["share_url"], item["provider"], item["format_status"], item["delivery"]),
+                         (direct, "direct", "unknown", "unknown"))
+
+    def test_link_validation_and_hybrid_magnet_preserve_addresses(self):
+        hybrid = ("magnet:?xt=urn:btih:" + "A" * 32 + "&xt=urn:btmh:1220" + "ae" * 32
+                  + "&tr=https%3A%2F%2Ftracker.example%2Fa&tr=https%3A%2F%2Ftracker.example%2Fb")
+        self.assertEqual(resource_link(hybrid), {"provider": "magnet", "share_url": hybrid, "share_pwd": ""})
+        for value in ("magnet:?dn=x", "magnet:?xt=urn:btih:short", "magnet://host?xt=urn:btih:" + "a" * 40,
+                      "http://127.0.0.1/private.pkg", "ftp://downloads.example/file.torrent",
+                      "https://public.example/readme.html", "javascript:alert(1)",
+                      "https://downloads.example/document.pdf"):
+            with self.subTest(value=value):
+                self.assertIsNone(resource_link(value))
+        self.assertIsNone(resource_link("https://pan.quark.cn/s/example", password="longer"))
+
     def test_no_supported_share_reports_failure_without_catalog_write(self):
         job = self.wait(self.search.enqueue({"query": "游戏"}))
         result = job["results"][1]
         self.search.import_result(job["id"], result["id"])
         job = self.wait(job, lambda j: j["results"][1]["import_status"] == "failed")
-        self.assertIn("百度", job["results"][1]["import_error"])
+        self.assertIn("文件直链", job["results"][1]["import_error"])
         self.assertEqual(self.catalog, {})
 
     def test_partial_failure_preserves_other_source_results(self):

@@ -131,7 +131,7 @@ class DurableCrawlTests(unittest.TestCase):
         self.assertEqual(complete["pages_fetched"], 4)
 
     def test_manual_pause_survives_restart_and_blocks_duplicate_and_scheduled_runs(self):
-        source = self.create(sync_interval_hours=1)
+        source = self.create(sync_interval_hours=24)
         _, run = self.sources._prepare(source["id"])
         self.sources.pause_run(run["id"])
         with self.assertRaises(rs.ResourceError):
@@ -220,7 +220,7 @@ class DurableCrawlTests(unittest.TestCase):
         self.assertEqual(await_status(self.sources, run["id"], {"completed"})["pages_fetched"], 12)
 
     def test_due_schedule_is_persistent_and_only_creates_one_active_run(self):
-        source = self.create(sync_interval_hours=6)
+        source = self.create(sync_interval_hours=24)
         self.assertIsNotNone(source["next_sync_at"])
         source.pop("last_run")
         source["next_sync_at"] = "2000-01-01T00:00:00+00:00"
@@ -229,7 +229,7 @@ class DurableCrawlTests(unittest.TestCase):
         self.sources._schedule_due()
         runs = self.sources.list_runs()
         self.assertEqual(len(runs), 1)
-        self.assertEqual(runs[0]["trigger"], "scheduled")
+        self.assertEqual((runs[0]["trigger"], runs[0]["mode"]), ("initial", "full"))
         self.assertEqual(runs[0]["status"], "queued")
         self.assertGreater(self.sources.get_source(source["id"])["next_sync_at"], rs.now())
         self.assertEqual(self.pages.calls, [])
@@ -243,9 +243,189 @@ class DurableCrawlTests(unittest.TestCase):
         loaded = self.sources.get_source(source["id"])
         self.assertEqual(loaded["sync_mode"], "limited")
         self.assertEqual(loaded["sync_interval_hours"], 0)
-        for interval in (True, 1.0, 2, -1, "6", None):
+        for interval in (True, 1.0, 1, 6, 12, 2, -1, "6", None):
             with self.subTest(interval=interval), self.assertRaises(rs.ResourceError):
                 self.sources.update_source(source["id"], {"sync_interval_hours": interval})
+
+    def test_schedule_priorities_and_reenable_after_deferred_initial(self):
+        site = self.create(enabled=False, full_interval_days=7)
+        self.sources._schedule_due()
+        self.assertEqual(self.sources.list_runs(), [])
+        self.sources.update_source(site["id"], {"enabled": True})
+        self.sources._schedule_due()
+        first = self.sources.list_runs()[0]
+        def finish(run):
+            self.sources._collect(self.sources.get_source(site["id"]), run)
+            self.assertEqual(self.sources.get_run(run["id"])["status"], "completed")
+        def due(*clocks):
+            source = self.sources.get_source(site["id"])
+            del source["last_run"]
+            source.update({field: "2000-01-01T00:00:00+00:00" for field in clocks})
+            self.sources._write("UPDATE sources SET body=? WHERE id=?", (json.dumps(source), site["id"]))
+            self.sources._schedule_due()
+            return self.sources.list_runs()[0]
+        self.assertEqual((first["trigger"], first["mode"]), ("initial", "full"))
+        finish(first)
+        self.assertIsNotNone(self.sources.get_source(site["id"])["last_full_at"])
+        daily = due("next_sync_at")
+        self.assertEqual((daily["trigger"], daily["mode"]), ("scheduled", "incremental"))
+        finish(daily)
+        self.assertIsNotNone(self.sources.get_source(site["id"])["last_incremental_at"])
+        weekly = due("next_sync_at", "next_full_at")
+        self.assertEqual(weekly["mode"], "full")
+        finish(weekly)
+        self.sources._schedule_due()
+        self.assertEqual(len(self.sources.list_runs()), 3)
+
+    def test_changing_preferences_leaves_existing_index_in_place(self):
+        site = self.create()
+        self.sources.collect_source(site["id"])
+        old = self.sources.get_source(site["id"])
+        updated = self.sources.update_source(site["id"], {"name": "updated", "full_interval_days": 30})
+        self.assertFalse(updated["initial_full_pending"])
+        self.assertEqual(updated["last_full_at"], old["last_full_at"])
+        self.assertGreater(updated["next_full_at"], rs.now())
+        for interval in (-1, 1, True, 7.0, "14"):
+            with self.subTest(interval=interval), self.assertRaises(rs.ResourceError):
+                self.sources.update_source(site["id"], {"full_interval_days": interval})
+
+    def test_add_to_running_service_schedules_first_scan_only_once(self):
+        self.sources.start()
+        site = self.create(sync_interval_hours=0)
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            runs = self.sources.list_runs(site["id"])
+            if runs and runs[0]["status"] == "completed":
+                break
+            time.sleep(.01)
+        self.assertEqual([(r["mode"], r["trigger"], r["status"]) for r in runs], [("full", "initial", "completed")])
+        self.sources._schedule_due()
+        self.assertEqual(len(self.sources.list_runs(site["id"])), 1)
+
+    def test_failed_initial_is_not_enqueued_again_each_scheduler_tick(self):
+        site = self.create(full_interval_days=7)
+        self.pages.fail.add(BASE+"1.html")
+        self.pages.failure_status = 503
+        self.sources._schedule_due()
+        first = self.sources.list_runs()[0]
+        self.sources._collect(site, first)
+        self.assertEqual(self.sources.get_run(first["id"])["status"], "failed")
+        for _ in range(3):
+            self.sources._schedule_due()
+        self.assertEqual(len(self.sources.list_runs()), 1)
+        stored = self.sources.get_source(site["id"])
+        self.assertFalse(stored["initial_full_pending"])
+        self.assertIsNone(stored["last_full_at"])
+        self.assertGreater(stored["next_sync_at"], rs.now())
+        self.assertGreater(stored["next_full_at"], rs.now())
+
+    def test_same_host_expansion_follows_unvisited_list_past_repeated_old_article(self):
+        site = self.sources.create_source({"name": "Game index", "seed_urls": [BASE+"ps4"], "qr_enabled": False})
+        pages = {BASE+"ps4": '<a href="/101.html">Existing</a>', BASE+"101.html": "<h1>Existing</h1>",
+                 BASE+"ps5": '<a href="/101.html">Existing</a><a href="/101.html">Existing</a><a href="/ps5/page/2">Next</a>',
+                 BASE+"ps5/page/2": '<a href="/101.html">Existing</a><a href="/101.html">Existing</a><a href="/102.html">New</a>',
+                 BASE+"102.html": "<h1>New</h1>"}
+        calls = []
+        def fetch(url, **_):
+            calls.append(url)
+            return rs.FetchResult(url, pages[url].encode(), "text/html")
+        with patch.object(self.pages, "fetch", side_effect=fetch):
+            self.sources.collect_source(site["id"], "full")
+            updated = self.sources.update_source(site["id"], {"seed_urls": [BASE+"ps4", BASE+"ps5"]})
+            self.assertFalse(updated["initial_full_pending"])
+            self.sources._schedule_due()
+            run = self.sources.list_runs()[0]
+            self.assertEqual(run["mode"], "incremental")
+            calls.clear()
+            self.sources._collect(updated, run)
+            self.assertEqual(self.sources.get_run(run["id"])["status"], "completed")
+            self.assertCountEqual(calls, [BASE+"ps4", BASE+"ps5", BASE+"ps5/page/2", BASE+"102.html"])
+        moved = self.sources.update_source(site["id"], {"seed_urls": ["https://other.example.org/"]})
+        self.assertTrue(moved["initial_full_pending"])
+        self.assertIsNone(moved["last_incremental_at"])
+        self.assertEqual(len(self.sources.list_runs()), 2)
+        self.assertEqual(self.sources.db.execute("SELECT COUNT(*) FROM source_seen_pages").fetchone()[0], 0)
+        self.sources._schedule_due()
+        self.assertEqual(self.sources.list_runs()[0]["mode"], "full")
+
+    def test_direct_article_seed_only_upserts_when_its_content_changes(self):
+        site = self.create()
+        saved = []
+        self.sources.catalog_upsert = saved.append
+        markup = '<h1>PS5 demo</h1><a href="https://pan.baidu.com/s/1SyntheticShareForTests">Download</a>'
+        def fetch(url, **_):
+            return rs.FetchResult(url, markup.encode(), "text/html")
+        with patch.object(self.pages, "fetch", side_effect=fetch):
+            self.assertEqual(self.sources.collect_source(site["id"], "full")["items_saved"], 1)
+            self.assertEqual(self.sources.collect_source(site["id"], "incremental")["items_saved"], 0)
+            markup = markup.replace("PS5 demo", "PS5 updated demo")
+            self.assertEqual(self.sources.collect_source(site["id"], "incremental")["items_saved"], 1)
+        self.assertEqual([item["title"] for item in saved], ["PS5 demo", "PS5 updated demo"])
+
+    def test_changed_article_is_retried_following_temporary_detail_failure(self):
+        site = self.sources.create_source({"name": "Index", "seed_urls": [BASE+"ps4"], "qr_enabled": False})
+        label = "Original title"
+        fail = False
+        calls = []
+        def fetch(url, **_):
+            calls.append(url)
+            if url.endswith("5.html") and fail:
+                raise rs.ResourceError("upstream failed", 502, 503)
+            body = '<a href="/5.html">'+label+'</a>' if url.endswith("ps4") else "<h1>"+label+"</h1>"
+            return rs.FetchResult(url, body.encode(), "text/html")
+        with patch.object(self.pages, "fetch", side_effect=fetch):
+            self.sources.collect_source(site["id"], "full")
+            label, fail = "Updated title", True
+            self.assertEqual(self.sources.collect_source(site["id"], "incremental")["status"], "partial")
+            calls.clear()
+            fail = False
+            self.assertEqual(self.sources.collect_source(site["id"], "incremental")["status"], "completed")
+            self.assertEqual(calls, [BASE+"ps4", BASE+"5.html"])
+
+    def test_index_changes_and_new_articles_trigger_only_needed_requests(self):
+        site = self.sources.create_source({"name": "Game index", "seed_urls": [BASE + "ps5"], "qr_enabled": False})
+        pages = {BASE+"ps5": '<a href="/101.html"><img src="/cover.jpg"></a><a href="/101.html">One</a><a href="/102.html">Two</a>'
+                 '<a href="/ps5/page/2">next</a><a href="/ps5/page/9">last</a>',
+                 BASE+"ps5/page/2": '<a href="/103.html">Three</a>', BASE+"ps5/page/9": "",
+                 **{BASE+f"{i}.html": f"<h1>PS5 game {i}</h1>" for i in range(101, 105)}}
+        calls = []
+        def fetch(url, **_):
+            calls.append(url)
+            return rs.FetchResult(url, pages[url].encode(), "text/html")
+        with patch.object(self.pages, "fetch", side_effect=fetch):
+            full = self.sources.collect_source(site["id"], "full")
+            self.assertEqual(full["pages_fetched"], 6)
+            calls.clear()
+            stable = self.sources.collect_source(site["id"], "incremental")
+            self.assertEqual(calls, [BASE+"ps5"])
+            self.assertEqual(stable["pages_skipped"], 2)
+            calls.clear()
+            pages[BASE+"ps5"] = pages[BASE+"ps5"].replace("One", "One updated") + '<a href="/104.html">Four</a>'
+            changed = self.sources.collect_source(site["id"], "incremental")
+            self.assertEqual(changed["status"], "completed")
+            self.assertCountEqual(calls, [BASE+"ps5", BASE+"ps5/page/2", BASE+"101.html", BASE+"104.html"])
+            calls.clear()
+            self.sources.collect_source(site["id"], "incremental")
+            self.assertEqual(calls, [BASE+"ps5"])
+
+    def test_migration_reuses_prior_full_frontier_without_refetch_or_restarting_initial(self):
+        site = self.create()
+        first = self.sources.collect_source(site["id"])
+        body = self.sources.get_source(site["id"])
+        for key in ("last_run", "initial_full_pending", "next_full_at", "last_full_at", "last_incremental_at", "full_interval_days"):
+            body.pop(key)
+        body["sync_interval_hours"] = 6
+        self.sources._write("UPDATE sources SET body=? WHERE id=?", (json.dumps(body), site["id"]))
+        self.sources._write("DELETE FROM source_seen_pages", ())
+        self.sources.close()
+        self.sources = rs.ResourceSources(self.temp.name, fetcher=self.pages, request_delay=0)
+        migrated = self.sources.get_source(site["id"])
+        self.assertFalse(migrated["initial_full_pending"])
+        self.assertEqual(migrated["sync_interval_hours"], 24)
+        self.assertEqual(migrated["last_full_at"], first["finished_at"])
+        self.assertEqual(self.sources.db.execute("SELECT COUNT(*) FROM source_seen_pages").fetchone()[0], 4)
+        self.sources._schedule_due()
+        self.assertEqual(len(self.sources.list_runs()), 1)
 
     def test_legacy_finished_history_keeps_counts_and_gets_new_display_fields(self):
         source = self.create()

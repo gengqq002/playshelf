@@ -4,7 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const SESSION_KEY = 'playshelf.access-token';
   const RESOURCE_PAGE_SIZE = 48;
-  const PAGES = { library: '网盘资源库', console: '主机游戏', jobs: '下载任务', sources: '资源站', storage: '存储管理', cloud: '网盘管理', settings: '商店设置' };
+  const PAGES = { library: '游戏资源库', console: '主机游戏', jobs: '下载任务', sources: '资源站', storage: '存储管理', cloud: '网盘管理', settings: '商店设置' };
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const ICONS = {
     'chevron-up': ['m6 15 6-6 6 6'],
@@ -61,7 +61,7 @@
     share: null, browseSeq: 0, submittingJob: false, packageChoice: null, packageSubmitting: false, passwordRetryJob: null, passwordRetrySubmitting: false,
     consoleData: null, installed: [], installedAddress: '', installedQuery: '', consoleLoaded: false, consoleLoading: false,
     consoleConnection: null, consoleConnectionSeq: 0, consoleConnectionBusy: false, consoleConnectionError: '', consoleConnectionSaved: false,
-    sources: [], sourcesLoaded: false, sourceLoading: false, editingSource: null, pendingSources: new Set(), sourceRuns: new Map(), sourcePollTick: 0,
+    sources: [], sourcesLoaded: false, sourceLoading: false, editingSource: null, pendingSources: new Set(), sourceRuns: new Map(), sourceManualModes: new Map(), sourcePollTick: 0,
     sourceHistory: new Map(), sourceHistoryOpen: new Set(), sourceHistoryLoading: new Set(), sourceHistoryErrors: new Map(), sourceCatalogDirty: false,
     remoteSearch: null, remotePage: 1, remoteSubmitting: false, remotePollBusy: false, remoteSearchSeq: 0, remoteSelectedSources: null, pendingImports: new Set(),
     storageTab: 'nas', storageData: null, storagePath: '', storageLoading: false, storageSelected: new Map(), storageLoaded: false,
@@ -133,8 +133,8 @@
   function errorText(error) { return error instanceof Error ? error.message : String(error || '操作未完成，请重试。'); }
   function safeUrl(value) {
     try {
-      const url = new URL(String(value || ''), location.origin);
-      return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
+      const url = new URL(value);
+      return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null;
     } catch (_) { return null; }
   }
   function safeCover(value) {
@@ -189,13 +189,14 @@
     target.replaceChildren(node);
   }
 
-  async function api(path, { method = 'GET', body, timeout = 30000, lockOnUnauthorized = true } = {}) {
+  async function api(path, { method = 'GET', body, timeout = 30000, lockOnUnauthorized = true, asFile = false } = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
       const headers = { 'X-Store-Token': state.token, Accept: 'application/json' };
       if (body !== undefined) headers['Content-Type'] = 'application/json';
       const response = await fetch(path, { method, headers, signal: controller.signal, cache: 'no-store', credentials: 'same-origin', ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      if (asFile && response.ok) return await response.blob();
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         if (response.status === 401 && state.authenticated && lockOnUnauthorized) lockApp('访问密钥已失效，请重新输入。');
@@ -225,7 +226,7 @@
     state.settingsSeq += 1; state.settings = null; setBusy($('save-settings-button'), false);
     resetConsoleCovers();
     state.catalog = []; state.games = []; state.catalogCounts = {}; state.variantGame = null;
-    state.sourceRuns.clear(); state.storageSelected.clear(); state.appDetailSeq += 1; state.storageSeq += 1;
+    state.sourceRuns.clear(); state.sourceManualModes.clear(); state.storageSelected.clear(); state.appDetailSeq += 1; state.storageSeq += 1;
     state.sourceHistory.clear(); state.sourceHistoryOpen.clear(); state.sourceHistoryErrors.clear(); state.sourcePollTick = 0;
     state.remoteSearch = null; state.remoteSearchSeq += 1; state.remoteSelectedSources = null; state.pendingImports.clear();
     try { sessionStorage.removeItem(SESSION_KEY); } catch (_) { /* Storage can be disabled by browser policy. */ }
@@ -533,7 +534,7 @@
     return (Array.isArray(game.variants) ? game.variants : []).filter((variant) => variantMatches(variant, format, showUnknown));
   }
   function variantSearchText(variant) {
-    return [variant.title, variant.variant_title_id, variant.variant_label, variant.option_label,
+    return [variant.title, channelName(variant), variant.variant_title_id, variant.variant_label, variant.option_label,
       variant.description, variant.source_name, ...(variant.sources || []).map((source) => source.name), variant.format_label, ...packageFormats(variant)].filter(Boolean).join(' ').toLocaleLowerCase();
   }
   function setFormatFilter(value) {
@@ -576,7 +577,7 @@
     $('catalog-prev').disabled = state.catalogPage <= 1; $('catalog-next').disabled = state.catalogPage >= pages;
     if (!items.length) {
       const hasItems = state.catalog.length || state.games.length;
-      empty($('catalog-grid'), hasItems ? '没有符合当前条件的安装资源' : '把第一款游戏放上书架', hasItems ? '调整名称、平台或格式筛选。未确认格式的入口可以单独显示，再浏览实际文件。' : '添加百度网盘分享，开始建立你的私人游戏资源库。', 'library', !hasItems ? { text: '添加游戏资源', icon: 'plus', run: openAddDialog } : unknown && !state.showUnknown ? { text: '显示待确认资源', icon: 'search', run: () => showUnknownResources(true) } : null);
+      empty($('catalog-grid'), hasItems ? '没有符合当前条件的安装资源' : '还没有游戏资源', hasItems ? '调整名称、平台或格式筛选，也可显示待确认入口。' : '添加网盘分享、文件直链、磁力链接或种子文件。', 'library', !hasItems ? { text: '添加游戏资源', icon: 'plus', run: openAddDialog } : unknown && !state.showUnknown ? { text: '显示待确认资源', icon: 'search', run: () => showUnknownResources(true) } : null);
       return;
     }
     const fragment = document.createDocumentFragment();
@@ -602,10 +603,9 @@
       const titleIds = Array.isArray(item.title_ids) ? item.title_ids : [];
       body.append(el('p', 'game-title-id', titleIds.length === 1 ? titleIds[0] : titleIds.length > 1 ? `${titleIds.length} 个版本编号 · 选择入口查看` : '版本编号以入口及安装包为准'));
       const sourceNames = Array.isArray(item.source_names) ? item.source_names.filter(Boolean) : [];
-      body.append(el('p', 'game-description grouped-description', `${variants.length} 个可选入口${sourceNames.length ? ` · ${sourceNames.length} 个来源` : ''}。进入后选择版本、格式与网盘分享。`));
+      body.append(el('p', 'game-description grouped-description', `${variants.length} 个可选入口${sourceNames.length ? ` · ${sourceNames.length} 个来源` : ''}`));
       const meta = el('div', 'game-meta');
-      const sourceTag = el('span', 'tag'); sourceTag.append(icon('cloud'), document.createTextNode('百度网盘'));
-      meta.append(sourceTag, el('span', 'tag', '按游戏归类'));
+      for (const name of new Set(variants.map(channelName))) meta.append(el('span', 'tag', name));
       body.append(meta);
       const actions = el('div', 'game-actions');
       const browse = button(`选择版本 · ${variants.length} 个入口`, '', () => openVariants(item));
@@ -649,17 +649,19 @@
       main.append(el('h3', 'variant-title', variant.variant_label || variant.format_label || '资源入口 · 版本待确认'));
       const details = el('div', 'variant-details');
       const sourceNames = [...new Set((variant.sources || []).map((source) => source.name).filter(Boolean))];
-      details.append(el('span', '', sourceNames.length ? sourceNames.join(' / ') : variant.source_name || '手动分享'));
+      details.append(el('span', 'tag', channelName(variant)), el('span', '', sourceNames.length ? sourceNames.join(' / ') : variant.source_name || '手动分享'));
       details.append(el('span', 'mono', variant.variant_title_id ? `编号 ${variant.variant_title_id}` : '编号待安装包确认'));
       main.append(details);
-      const delivery = variant.delivery === 'archive' ? '压缩包 / 分卷 · 下载到 NAS 后解压安装包' : variant.delivery === 'file' ? '来源标注为安装包，进入网盘确认实际文件' : '可选原始安装包或压缩分卷，实际文件以网盘列表为准';
-      main.append(el('p', 'variant-delivery', delivery));
+      const baidu = (variant.provider ?? 'baidu') === 'baidu';
+      const delivery = baidu ? (variant.delivery === 'archive' ? '压缩包 / 分卷 · 下载到 NAS 后解压安装包' : '进入百度网盘选择安装包或压缩分卷') : variant.share_pwd ? `提取码 ${variant.share_pwd}` : '';
+      if (delivery) main.append(el('p', 'variant-delivery', delivery));
       if (variant.format_note) main.append(el('p', 'variant-format-note', variant.format_note));
       const actions = el('div', 'variant-actions');
-      const choose = button(variant.format_status === 'unknown' ? '浏览并确认格式' : '选择此入口', 'primary', () => {
-        if (variant.format_status === 'unsupported') return;
-        $('game-variants-dialog').close(); openShare(variant);
-      }, 'arrow-right'); actions.append(choose);
+      if (baidu) {
+        actions.append(button('浏览安装包', 'primary', () => { $('game-variants-dialog').close(); openShare(variant); }, 'arrow-right'));
+      } else {
+        appendResourceAction(actions, variant);
+      }
       const sources = variant.sources?.length ? variant.sources : [{ url: variant.source_url, name: variant.source_name }];
       const seenUrls = new Set();
       for (const source of sources) {
@@ -673,8 +675,43 @@
     }
   }
 
+  function channelName(item) {
+    return ({ baidu: '百度网盘', quark: '夸克网盘', '115': '115 网盘', direct: '文件直链', magnet: '磁力链接', torrent: 'BT 种子' })[item.provider ?? 'baidu'] || '资源链接';
+  }
+  function appendResourceAction(actions, item) {
+    if (item.provider === 'torrent' && /^\/api\/catalog\/torrents\/[a-f0-9]{64}$/.test(item.share_url)) {
+      const download = button('保存种子文件', 'primary', async () => {
+        setBusy(download, true, '正在读取…');
+        try {
+          const blob = await api(item.share_url, { asFile: true });
+          const url = URL.createObjectURL(blob), link = el('a');
+          link.href = url; link.download = item.torrent_filename || 'resource.torrent'; link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+        } catch (error) { toast(errorText(error), true); }
+        finally { setBusy(download, false); }
+      }, 'download');
+      actions.append(download); return;
+    }
+    let href = safeUrl(item.share_url);
+    if (item.provider === 'magnet') {
+      try {
+        const url = new URL(item.share_url);
+        if (url.protocol === 'magnet:' && url.searchParams.getAll('xt').some(xt => /^urn:bt(?:ih|mh):/i.test(xt))) href = url.href;
+      } catch (_) { return; }
+    }
+    if (!href) return;
+    const labels = { magnet: '打开磁力链接', torrent: '获取种子文件', direct: '打开文件直链' };
+    const link = el('a', 'button primary', labels[item.provider] || `打开${channelName(item)}`);
+    link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.append(icon('external')); actions.append(link);
+  }
+  function updateResourceInput() {
+    const local = $('resource-input-kind').value === 'torrent';
+    $('resource-link-fields').hidden = local; $('resource-file-field').hidden = !local;
+    $('resource-share').disabled = local; $('resource-password').disabled = local; $('resource-file').disabled = !local;
+  }
   function openAddDialog() {
     $('add-resource-form').reset();
+    updateResourceInput();
     showError('add-error', '');
     $('add-dialog').showModal();
     $('resource-title').focus();
@@ -683,17 +720,28 @@
     event.preventDefault();
     const submit = $('add-submit-button');
     if (submit.disabled) return;
-    const shareUrl = $('resource-share').value.trim();
-    try {
-      const parsed = new URL(shareUrl);
-      if (!['http:', 'https:'].includes(parsed.protocol) || !['pan.baidu.com', 'yun.baidu.com'].includes(parsed.hostname.toLowerCase())) throw new Error('请输入百度网盘分享链接（pan.baidu.com）。');
-    } catch (error) { showError('add-error', error instanceof TypeError ? '分享链接格式不正确。' : errorText(error)); return; }
+    const local = $('resource-input-kind').value === 'torrent';
     setBusy(submit, true, '正在添加…'); showError('add-error', '');
     try {
-      await api('/api/catalog', { method: 'POST', body: { title: $('resource-title').value.trim(), share_url: shareUrl, share_pwd: $('resource-password').value.trim(), source_url: $('resource-source').value.trim() } });
+      const body = { title: $('resource-title').value.trim(), source_url: $('resource-source').value.trim() };
+      if (local) {
+        const file = $('resource-file').files[0];
+        if (!file || file.size > 8 * 1024 * 1024) throw new Error('请选择最大 8 MiB 的 .torrent 文件。');
+        body.filename = file.name;
+        body.content = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result).split(',')[1]);
+          reader.onerror = () => reject(new Error('无法读取所选文件'));
+          reader.readAsDataURL(file);
+        });
+      } else {
+        body.share_url = $('resource-share').value.trim(); body.share_pwd = $('resource-password').value.trim();
+      }
+      const saved = await api(local ? '/api/catalog/torrents' : '/api/catalog', { method: 'POST', body });
       $('add-dialog').close();
       await loadCatalog();
-      toast('已添加到资源库。格式未标注的分享可勾选“显示格式待确认的资源”查看。');
+      if (state.catalog.find((item) => item.id === saved.id)?.format_status === 'unknown') showUnknownResources(true);
+      toast('已添加到资源库');
     } catch (error) { showError('add-error', errorText(error)); }
     finally { setBusy(submit, false); }
   }
@@ -1823,7 +1871,7 @@
     if (state.consoleData) renderConsoleDevice();
     const grid = $('installed-grid');
     consoleCovers.targets.clear();
-    if (!items.length) { empty(grid, query ? '未找到匹配的主机游戏' : '暂未识别到游戏条目', query ? '尝试游戏名称或 Title ID。' : '确认主机服务已运行，然后刷新列表。网盘资源库中的资源不会自动出现在这里。', 'console'); return; }
+    if (!items.length) { empty(grid, query ? '未找到匹配的主机游戏' : '暂未识别到游戏条目', query ? '尝试游戏名称或 Title ID。' : '确认主机服务已运行，然后刷新列表。游戏资源库中的资源不会自动出现在这里。', 'console'); return; }
     const fragment = document.createDocumentFragment();
     for (const item of items) {
       const card = el('article', 'installed-card'); const cover = el('div', 'installed-cover');
@@ -1916,7 +1964,7 @@
     const submit = $('remote-search-submit'); submit.disabled = state.remoteSubmitting || remoteSearchHasWork();
     if (!search) {
       status.textContent = state.remoteSubmitting ? '正在创建后台搜索任务…' : '输入关键词，搜索你选择的资源站。';
-      empty($('remote-search-results'), '搜索站点里的游戏', '结果加入资源库后，可继续浏览百度网盘中的实际安装包。', 'search'); return;
+      empty($('remote-search-results'), '搜索站点里的游戏', '选中结果加入资源库后，可以查看该版本提供的下载入口。', 'search'); return;
     }
     const results = Array.isArray(search.results) ? search.results : [];
     const pages = Math.max(1, Math.ceil(results.length / RESOURCE_PAGE_SIZE));
@@ -1992,9 +2040,9 @@
   }
   function sourceScheduleText(source) {
     if (source.enabled === false) return '站点已停用 · 定时同步停用';
-    const interval = finite(source.sync_interval_hours) || 0;
-    if (!interval) return '仅手动同步';
-    return `每 ${interval} 小时 · ${source.next_sync_at ? `下次 ${dateText(source.next_sync_at)}` : '等待后台安排下一次同步'}`;
+    const schedules = [source.sync_interval_hours ? `每日增量${source.next_sync_at ? ' · 下次 ' + dateText(source.next_sync_at) : ''}` : '每日增量已关闭'];
+    schedules.push(source.full_interval_days ? `每 ${source.full_interval_days} 天全量${source.next_full_at ? ' · 下次 ' + dateText(source.next_full_at) : ''}` : '仅首次自动全量');
+    return schedules.join(' ｜ ');
   }
   function trackSourceRun(sourceId, run) {
     if (!run?.id) return;
@@ -2036,12 +2084,15 @@
     const sync = el('div', `source-sync${history ? ' source-history-run' : ''}`);
     const heading = el('div', 'source-sync-heading');
     const mode = run.mode || source.sync_mode || 'limited';
-    heading.append(el('span', '', `${history ? dateText(run.created_at) : '当前 / 最近任务'} · ${mode === 'full' ? '全站资源' : '限定页数'} · ${run.trigger === 'scheduled' ? '定时触发' : '手动触发'}`), el('span', `job-phase ${['queued', 'running'].includes(run.status) ? 'active' : run.status === 'completed' ? 'completed' : ['failed', 'interrupted'].includes(run.status) ? 'failed' : 'waiting'}`, SOURCE_STATUS[run.status] || run.status)); sync.append(heading);
+    const modeLabel = { full: '全量扫描', incremental: '增量检测', limited: '限定页数' }[mode] || mode;
+    const triggerLabel = { initial: '首次扫描', manual: '手动触发', scheduled: '定时触发' }[run.trigger] || '后台触发';
+    heading.append(el('span', '', `${history ? dateText(run.created_at) : '当前 / 最近任务'} · ${modeLabel} · ${triggerLabel}`), el('span', `job-phase ${['queued', 'running'].includes(run.status) ? 'active' : run.status === 'completed' ? 'completed' : ['failed', 'interrupted'].includes(run.status) ? 'failed' : 'waiting'}`, SOURCE_STATUS[run.status] || run.status)); sync.append(heading);
     const counters = el('div', 'source-counters');
     for (const [label, value] of [['已读取', run.pages_fetched], ['待处理', run.pages_pending], ['失败', run.pages_failed], ['发现资源', run.items_found], ['保存资源', run.items_saved]]) {
       const counter = el('div'); counter.append(el('strong', '', finite(value) ?? 0), el('span', '', label)); counters.append(counter);
     }
     sync.append(counters);
+    if (mode === 'incremental') sync.append(el('p', 'source-run-timing', `已跳过 ${finite(run.pages_skipped) || 0} 个已知详情页`));
     const timing = el('p', 'source-run-timing', `后台已耗时 ${elapsedText(run.elapsed_seconds)}（不含暂停与排队）${finite(run.pages_discovered) !== null ? ` · 已发现 ${run.pages_discovered} 个页面` : ''}`); sync.append(timing);
     if (run.current_url) { const current = el('p', 'source-current-url'); current.append(el('span', '', run.status === 'paused' ? '暂停位置' : run.status === 'running' ? '正在处理' : '最近处理'), el('code', '', run.current_url)); sync.append(current); }
     if (sourceRunActive(run)) sync.append(el('p', 'source-background-note', run.status === 'paused' ? '任务已保存在 NAS，继续后从已保存进度接着扫描；暂停期间不会新建同站定时任务。' : '扫描范围随发现的链接增长，因此不显示总百分比。关闭网页后，NAS 会继续运行。'));
@@ -2093,14 +2144,17 @@
   function renderSources() {
     const target = $('source-list');
     const focusKey = document.activeElement?.dataset?.focusKey;
-    if (!state.sources.length) { empty(target, '连接第一个资源站', '添加资源入口，选择全站或限定页数同步。任务在 NAS 后台执行，不会自动下载游戏。', 'globe', { text: '配置资源站', icon: 'plus', run: () => openSourceDialog() }); return; }
+    if (!state.sources.length) { empty(target, '连接第一个资源站', '添加站点后，NAS 会在后台扫描资源。', 'globe', { text: '配置资源站', icon: 'plus', run: () => openSourceDialog() }); return; }
     const fragment = document.createDocumentFragment();
     for (const source of state.sources) {
       const card = el('article', 'source-card'); const header = el('div', 'source-card-heading'); const symbol = el('span', 'source-icon'); symbol.append(icon('globe'));
       const title = el('div', 'source-card-title'); title.append(el('h2', '', source.name || '资源站'));
       (source.seed_urls || []).forEach((url) => title.append(el('p', 'source-url', url)));
       header.append(symbol, title, el('span', `job-phase ${source.enabled !== false ? 'completed' : ''}`, source.enabled !== false ? '已启用' : '已停用')); card.append(header);
-      const tags = el('div', 'source-config-tags'); tags.append(el('span', 'tag', '仅百度网盘'), el('span', 'tag', source.sync_mode === 'full' ? '全站资源 · 后台扫描' : `最多 ${source.max_pages ?? 3} 页 · 跟进 ${source.max_depth ?? 1} 层`), el('span', 'tag', source.qr_enabled ? '二维码识别开启' : '直接链接识别')); card.append(tags);
+      const tags = el('div', 'source-config-tags');
+      if (source.qr_enabled) tags.append(el('span', 'tag', '二维码识别已开启'));
+      if (source.last_full_at) tags.append(el('span', 'tag', `最近全量 ${dateText(source.last_full_at, true)}`));
+      if (tags.childElementCount) card.append(tags);
       card.append(el('p', 'source-schedule', sourceScheduleText(source)));
       const run = source.last_run; if (run) card.append(renderSourceRun(run, source));
       const footer = el('div', 'source-card-footer');
@@ -2108,11 +2162,17 @@
       const actions = el('div', 'source-actions'); const pending = state.pendingSources.has(String(source.id)); const active = sourceRunActive(run);
       const edit = button('配置', 'secondary', () => openSourceDialog(source), 'settings'); edit.disabled = pending || active;
       const toggle = button(source.enabled !== false ? '停用' : '启用', 'secondary', () => updateSourceEnabled(source), source.enabled !== false ? 'close' : 'check'); toggle.disabled = pending || active;
-      const sync = button(active ? run.status === 'paused' ? '任务已暂停' : '同步进行中' : '立即同步', 'primary', () => syncSource(source), 'refresh'); sync.disabled = pending || active || source.enabled === false;
+      const mode = el('select', 'source-manual-mode'); mode.setAttribute('aria-label', `${source.name} 手动扫描方式`);
+      for (const [value, label] of [['incremental','增量检测'], ['full','全量扫描'], ['limited','限定页数']]) {
+        const option = el('option', '', label); option.value = value; mode.append(option);
+      }
+      mode.value = state.sourceManualModes.get(source.id) || (source.initial_full_pending ? 'full' : 'incremental');
+      mode.dataset.focusKey = `source:${source.id}:mode`; mode.addEventListener('change', () => state.sourceManualModes.set(source.id, mode.value));
+      const sync = button(active ? run.status === 'paused' ? '任务已暂停' : '同步进行中' : '立即运行', 'primary', () => syncSource(source, mode.value), 'refresh'); sync.disabled = pending || active || source.enabled === false; mode.disabled = sync.disabled;
       const remove = button('删除站点', 'danger', () => confirmDeleteSource(source), 'trash'); remove.disabled = pending || active;
       [[edit, 'edit'], [toggle, 'toggle'], [sync, 'sync'], [remove, 'delete']].forEach(([element, action]) => { element.dataset.focusKey = `source:${source.id}:${action}`; });
       if (active) remove.title = '请先完成或取消同步任务，再删除站点配置';
-      actions.append(edit, toggle, remove, sync); footer.append(actions); card.append(footer, renderSourceHistory(source)); fragment.append(card);
+      actions.append(edit, toggle, remove, mode, sync); footer.append(actions); card.append(footer, renderSourceHistory(source)); fragment.append(card);
     }
     target.replaceChildren(fragment);
     restoreRenderedFocus(target, focusKey);
@@ -2124,22 +2184,15 @@
     $('source-url').value = (source?.seed_urls || []).join('\n');
     $('source-max-pages').value = source?.max_pages ?? 3;
     $('source-max-depth').value = source?.max_depth ?? 1;
-    $('source-sync-mode').value = source?.sync_mode || 'limited';
-    $('source-sync-interval').value = String(source?.sync_interval_hours || 0);
+    $('source-sync-interval').value = String(source?.sync_interval_hours ?? 24);
+    $('source-full-interval').value = String(source?.full_interval_days ?? 0);
     $('source-enabled').checked = source?.enabled !== false;
     $('source-qr-enabled').checked = source?.qr_enabled !== false;
-    updateSourceMode(); updateSourceScheduleHint();
+    updateSourceScheduleHint();
     showError('source-form-error', ''); $('source-dialog').showModal(); $('source-name').focus();
   }
-  function updateSourceMode() {
-    const full = $('source-sync-mode').value === 'full';
-    $('source-limit-fields').hidden = full;
-    $('source-max-pages').disabled = full; $('source-max-depth').disabled = full;
-    $('source-mode-hint').textContent = full ? '扫描相关资源分类及分页，关闭网页继续运行。已发现的详情页会在后台依次解析。' : '按设定的页数与跟进层数扫描。关闭网页后，NAS 仍会继续运行。';
-  }
   function updateSourceScheduleHint() {
-    const interval = Number($('source-sync-interval').value); const source = state.editingSource;
-    $('source-next-sync').textContent = !$('source-enabled').checked ? '站点停用时不执行定时同步。' : !interval ? '当前仅手动触发同步。' : source && Number(source.sync_interval_hours) === interval && source.next_sync_at ? `当前计划：${dateText(source.next_sync_at)}；保存后以服务器计划为准。` : '保存后，服务器会计算并展示下一次同步时间。';
+    $('source-next-sync').textContent = !$('source-enabled').checked ? '站点已停用，启用后执行扫描计划。' : '保存后可在站点卡片查看下次运行时间。';
   }
   async function saveSource(event) {
     event.preventDefault(); const save = $('source-save-button'); if (save.disabled) return;
@@ -2150,11 +2203,7 @@
       if (parsed.some((url) => !['http:', 'https:'].includes(url.protocol))) throw new Error('资源入口只支持 HTTP 或 HTTPS 地址。');
       if (new Set(parsed.map((url) => url.hostname.toLowerCase())).size > 1) throw new Error('同一资源站的所有入口必须属于同一个网站域名。');
     } catch (error) { showError('source-form-error', error instanceof TypeError ? '请检查资源入口的网址格式。' : errorText(error)); return; }
-    const payload = { name: $('source-name').value.trim(), seed_urls: urls, enabled: $('source-enabled').checked, sync_mode: $('source-sync-mode').value, sync_interval_hours: Number($('source-sync-interval').value), qr_enabled: $('source-qr-enabled').checked };
-    if (payload.sync_mode === 'limited') {
-      payload.max_pages = Number($('source-max-pages').value); payload.max_depth = Number($('source-max-depth').value);
-      if (!Number.isInteger(payload.max_pages) || payload.max_pages < 1 || payload.max_pages > 5000 || !Number.isInteger(payload.max_depth) || payload.max_depth < 0 || payload.max_depth > 100) { showError('source-form-error', '页数需为 1–5000，跟进层数需为 0–100 的整数。'); return; }
-    }
+    const payload = { name: $('source-name').value.trim(), seed_urls: urls, enabled: $('source-enabled').checked, sync_interval_hours: Number($('source-sync-interval').value), full_interval_days: Number($('source-full-interval').value), qr_enabled: $('source-qr-enabled').checked, max_pages: Number($('source-max-pages').value), max_depth: Number($('source-max-depth').value) };
     setBusy(save, true, '正在保存…'); showError('source-form-error', '');
     try {
       await api(state.editingSource ? `/api/sources/${encodeURIComponent(state.editingSource.id)}/update` : '/api/sources', { method: 'POST', body: payload });
@@ -2195,11 +2244,11 @@
       },
     });
   }
-  async function syncSource(source) {
+  async function syncSource(source, mode) {
     const id = String(source.id); if (state.pendingSources.has(id)) return;
     state.pendingSources.add(id); renderSources();
     try {
-      const run = await api(`/api/sources/${encodeURIComponent(id)}/sync`, { method: 'POST', body: {} });
+      const run = await api(`/api/sources/${encodeURIComponent(id)}/sync`, { method: 'POST', body: { mode } });
       trackSourceRun(id, run);
       toast('后台同步已提交，关闭网页后会继续运行');
       if (!sourceRunActive(run)) await loadCatalog();
@@ -2461,7 +2510,18 @@
     $('remote-search-button').addEventListener('click', openRemoteSearch);
     $('remote-search-form').addEventListener('submit', startRemoteSearch);
     $('add-resource-form').addEventListener('submit', addResource);
-    $('resource-share').addEventListener('input', () => { try { const pwd = new URL($('resource-share').value).searchParams.get('pwd'); if (pwd && !$('resource-password').value) $('resource-password').value = pwd; } catch (_) { /* An unfinished URL is normal while typing. */ } });
+    $('resource-share').addEventListener('input', () => {
+      const input = $('resource-password');
+      if (input.value && input.value !== input.dataset.detected) return;
+      let code = '';
+      try {
+        const url = new URL($('resource-share').value);
+        if (['pan.baidu.com','pan.quark.cn','115.com','115cdn.com','anxia.com'].includes(url.hostname)) {
+          code = url.searchParams.get('pwd') || url.searchParams.get('password') || url.searchParams.get('passcode') || '';
+        }
+      } catch (_) { /* Wait for a complete URL. */ }
+      input.value = input.dataset.detected = code;
+    });
     $('catalog-search').addEventListener('input', (event) => { state.query = event.target.value; state.catalogPage = 1; renderCatalog(); });
     document.querySelectorAll('[data-format]').forEach((control) => control.addEventListener('click', () => setFormatFilter(control.dataset.format)));
     $('catalog-show-unknown').addEventListener('change', (event) => showUnknownResources(event.target.checked));
@@ -2521,7 +2581,10 @@
     $('app-details-uninstall').addEventListener('click', previewUninstall);
     $('add-source-button').addEventListener('click', () => openSourceDialog());
     $('source-form').addEventListener('submit', saveSource);
-    $('source-sync-mode').addEventListener('change', updateSourceMode);
+    $('resource-input-kind').addEventListener('change', updateResourceInput);
+    $('resource-file').addEventListener('change', () => {
+      if (!$('resource-title').value && $('resource-file').files[0]) $('resource-title').value = $('resource-file').files[0].name.replace(/\.torrent$/i, '');
+    });
     $('source-sync-interval').addEventListener('change', updateSourceScheduleHint);
     $('source-enabled').addEventListener('change', updateSourceScheduleHint);
     document.querySelectorAll('[data-storage-tab]').forEach((b) => b.addEventListener('click', () => setStorageTab(b.dataset.storageTab)));

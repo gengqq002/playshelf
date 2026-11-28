@@ -12,6 +12,7 @@ PlayShelf 是 NAS 商店服务及 Web 界面。当前安装实现通过本地 HT
 | **7-Zip** | **26.06** Linux x64 静态 `7zzs`，在镜像内命名为 `7zz`；归档列表、完整性测试、解压。 | [官方网站](https://www.7-zip.org/)、[固定发布](https://github.com/ip7z/7zip/releases/tag/26.06)。随包 `License.txt` 列明 LGPL-2.1-or-later，以及部分代码的 unRAR 限制、BSD-2-Clause、BSD-3-Clause。原许可文件保留在镜像 `/usr/local/share/licenses/7zip/License.txt`。 |
 | **zxing-cpp** | **3.2.0** Python CPython 3.12 abi3 / manylinux x86_64 wheel；二维码图片识别。 | [项目](https://github.com/zxing-cpp/zxing-cpp)、[PyPI 固定版本](https://pypi.org/project/zxing-cpp/3.2.0/)、[Apache-2.0 许可](https://github.com/zxing-cpp/zxing-cpp/blob/v3.2.0/LICENSE)。wheel 的原始元数据及其随附许可证与模块一起解包到 `/opt/store-python`。 |
 | **Pillow** | Ubuntu `python3-pil`，用于图片解码、缩放与重编码。 | [项目](https://github.com/python-pillow/Pillow)、[许可](https://github.com/python-pillow/Pillow/blob/main/LICENSE)。Pillow／PIL 许可信息及相关依赖，以安装版本的 `/usr/share/doc` 版权文件为准。 |
+| **librsvg** | Ubuntu `librsvg2-bin` 提供 `rsvg-convert`，在 NAS 上将二维码的静态 SVG 图形渲染成 PNG。 | [项目文档](https://gnome.pages.gitlab.gnome.org/librsvg/)。发行版版权及许可文本随包提供。 |
 | **Python、SQLite、Ubuntu 系统库** | Ubuntu **24.04**、Python **3.12** 标准库（含 SQLite）、`ca-certificates`、`libgcc-s1`、`libstdc++6`。 | 来自 Ubuntu 软件包；对应许可与版权文本保留在镜像 `/usr/share/doc/<包名>/copyright` 等发行版路径。APT 安全更新会改变具体软件包修订号。 |
 
 PS5Upload 的许可索引包括完整上游发行项目的组件，也包含本商店没有调用的功能。PlayShelf 未复制其桌面 Web UI 或 Noto 字体，也不使用单独的 `ps5upload-unrar`；本商店归档处理使用上表中的 7-Zip。
