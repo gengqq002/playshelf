@@ -11,14 +11,14 @@
 
 ## 2. 取得部署文件
 
-v0.1.0 镜像为 `ghcr.io/gengqq002/playshelf:0.1.0`。普通安装无需访问私有 GitHub 仓库，也不需要 Git、Python 或本地构建。
+v0.1.1 镜像为 `ghcr.io/gengqq002/playshelf:0.1.1`。源码仓库与镜像均公开，普通安装无需登录 GitHub，也不需要 Git、Python 或本地构建。
 
 在 NAS 上的新空目录执行：
 
 ```sh
 mkdir playshelf && cd playshelf
-docker pull ghcr.io/gengqq002/playshelf:0.1.0
-docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.0 \
+docker pull ghcr.io/gengqq002/playshelf:0.1.1
+docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.1 \
   /opt/playshelf-deploy/deploy.tar.gz | tar -xz
 cp .env.example .env
 ```
@@ -27,7 +27,7 @@ cp .env.example .env
 
 ## 3. 配置目录并启动
 
-编辑 `.env`，填写本机 NAS 地址和持久化目录。保持 `IMAGE_TAG=0.1.0` 可固定本次版本。
+编辑 `.env`，填写本机 NAS 地址和持久化目录。保持 `IMAGE_TAG=0.1.1` 可固定本次版本。
 
 | 变量 | 用途 | 默认／要求 |
 |---|---|---|
@@ -38,7 +38,7 @@ cp .env.example .env
 | `STATE_DIR` | 数据库、访问密钥、设置、封面和 Engine 身份 | `./data/state` |
 | `DOWNLOAD_DIR` | 分卷、安装包、解压结果及暂存目录 | `./data/downloads` |
 | `BDPAN_DIR` | 该安装者自己的百度 CLI 授权目录 | `./data/bdpan` |
-| `IMAGE_TAG` | 公共镜像版本标签 | `0.1.0` |
+| `IMAGE_TAG` | 公共镜像版本标签 | `0.1.1` |
 | `TZ` | 容器时区 | `Asia/Shanghai` |
 
 ```sh
@@ -142,11 +142,11 @@ docker compose ps
 
 ## 10. 从源码构建（可选）
 
-公共镜像包含该版本审计后的本项目源码，无需访问私有仓库即可取出：
+源码可从[公开仓库](https://github.com/gengqq002/playshelf)取得。公共镜像也包含该版本审计后的本项目源码，可直接取出：
 
 ```sh
 mkdir playshelf-source && cd playshelf-source
-docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.0 \
+docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.1 \
   /usr/local/share/playshelf/source.tar.gz | tar -xz
 ```
 
@@ -157,7 +157,7 @@ git init
 git add .
 python3 scripts/prepare_build.py
 python3 scripts/prepare_build.py --verify-only
-python3 scripts/make_release.py --version 0.1.0
+python3 scripts/make_release.py --version 0.1.1
 cp .env.example .env
 # 编辑 .env 并创建实际挂载目录。
 mkdir -p data/state data/downloads data/bdpan

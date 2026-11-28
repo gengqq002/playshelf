@@ -23,14 +23,14 @@ Linux NAS 在同一次任务执行中，可复用未变化文件的校验结果�
 
 ## 部署
 
-v0.1.0 的公共镜像为 `ghcr.io/gengqq002/playshelf:0.1.0`，目标平台为 Linux `amd64` NAS。使用 Docker Engine 与 Docker Compose v2，也可由 Dockge 管理；ARM64 尚未适配。
+v0.1.1 的公共镜像为 `ghcr.io/gengqq002/playshelf:0.1.1`，目标平台为 Linux `amd64` NAS。使用 Docker Engine 与 Docker Compose v2，也可由 Dockge 管理；ARM64 尚未适配。
 
 在 NAS 新建空目录，从镜像取出部署文件：
 
 ```sh
 mkdir playshelf && cd playshelf
-docker pull ghcr.io/gengqq002/playshelf:0.1.0
-docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.0 \
+docker pull ghcr.io/gengqq002/playshelf:0.1.1
+docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.1 \
   /opt/playshelf-deploy/deploy.tar.gz | tar -xz
 cp .env.example .env
 # 编辑 .env：填写本机 NAS_IP，确认三个持久化目录；PS5_ADDR 可留空。
@@ -39,7 +39,7 @@ docker compose config --quiet
 docker compose up -d store
 ```
 
-以上 `mkdir` 对应默认目录；使用自定义目录时先创建实际目录。普通安装不需要访问私有 GitHub 仓库，也不需要 Git、Python 或本地构建。部署文件使用公共镜像，不包含 `build:`。
+以上 `mkdir` 对应默认目录；使用自定义目录时先创建实际目录。源码仓库与 Docker 镜像均公开，普通安装无需登录 GitHub，也不需要 Git、Python 或本地构建。部署文件使用公共镜像，不包含 `build:`。
 
 启动后访问 `http://<NAS_IP>:<WEB_PORT>`，默认 Web 端口为 `7080`。首次访问密钥通过 NAS 终端读取：
 
@@ -85,7 +85,7 @@ docker compose exec store cat /state/admin-token
 docker run --rm --network none \
   -v "$PWD/tests:/app/tests:ro" -v "$PWD/scripts:/app/scripts:ro" \
   -e PYTHONPATH=/app:/opt/store-python \
-  ghcr.io/gengqq002/playshelf:0.1.0 python3 -m unittest discover -s /app/tests -v
+  ghcr.io/gengqq002/playshelf:0.1.1 python3 -m unittest discover -s /app/tests -v
 node --check web/app.js
 ```
 

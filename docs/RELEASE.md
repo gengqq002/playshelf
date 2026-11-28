@@ -1,8 +1,8 @@
-# v0.1.0 分发与发布检查
+# v0.1.1 分发与发布检查
 
 ## 分发内容
 
-首个公共镜像版本为 `ghcr.io/gengqq002/playshelf:0.1.0`，平台为 Linux `amd64`。GitHub 仓库保持私有；安装者使用公共镜像，无需仓库账号或访问令牌。
+首个公共镜像版本为 `ghcr.io/gengqq002/playshelf:0.1.1`，平台为 Linux `amd64`。[GitHub 源码仓库](https://github.com/gengqq002/playshelf)与 Docker 镜像均公开；浏览源码和拉取镜像无需登录或访问令牌。
 
 | 镜像内路径 | 内容 |
 |---|---|
@@ -29,7 +29,7 @@ python3 scripts/audit_release.py --repo . --history
 python3 scripts/audit_release.py --repo . --include-untracked --bundle dist/source.tar.gz
 ```
 
-正式构建可用 `python3 scripts/make_release.py --version 0.1.0 --include-untracked` 一起生成源码包、部署包和 `dist/SHA256SUMS`。该脚本使用相同的源码审计，并先在临时目录完成两个包后替换输出，支持开发时重新生成。
+正式构建可用 `python3 scripts/make_release.py --version 0.1.1 --include-untracked` 一起生成源码包、部署包和 `dist/SHA256SUMS`。该脚本使用相同的源码审计，并先在临时目录完成两个包后替换输出，支持开发时重新生成。
 
 脚本检查受跟踪文件和所有可达 Git 提交中的凭据、分享链接、非示例设备地址、数据库和运行资料。报告只包含文件、提交、行号和类型，不输出敏感值。明确的合成测试值不当作真实账号；测试中的非标准私网示例标为 `review`，需要人工复核。
 
@@ -42,8 +42,8 @@ python3 scripts/audit_release.py --repo . --include-untracked --bundle dist/sour
 从干净基础镜像构建。CA 只使用 Ubuntu 官方 `ca-certificates` 包，不复制构建机或 NAS 私有信任根。
 
 ```sh
-docker save ghcr.io/gengqq002/playshelf:0.1.0 -o dist/playshelf-0.1.0-image.tar
-python3 scripts/audit_release.py --image-only --image-tar dist/playshelf-0.1.0-image.tar
+docker save ghcr.io/gengqq002/playshelf:0.1.1 -o dist/playshelf-0.1.1-image.tar
+python3 scripts/audit_release.py --image-only --image-tar dist/playshelf-0.1.1-image.tar
 ```
 
 审计覆盖每个历史层、镜像配置／环境变量和可检查的嵌套 tar／zip。不能只看最终文件系统，因为被后续层删除的文件仍可能留在旧层。归档不解压到宿主；不可读归档或扫描限制会明确报告，不能当作扫描成功。

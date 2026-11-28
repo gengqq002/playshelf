@@ -54,6 +54,11 @@ SECRET_ENV = re.compile(r"(?i)^(?:[A-Z_]*TOKEN|[A-Z_]*SECRET|PASSWORD|PASSWD|API
 PRIVATE_KEY = re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----[\r\n]+[A-Za-z0-9+/=]{20,}")
 KNOWN_TOKEN = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[A-Z0-9]{16})\b")
 LOCAL_USER_PATH = re.compile(r"(?i)(?:[A-Z]:[/\\]Users[/\\](?!Public\b|Default\b|<|\$)[A-Za-z0-9._-]+|/home/(?!example\b|user\b|<|\$)[A-Za-z0-9._-]+)")
+# fnOS imports can include a per-device/user mount identifier. A literal is
+# still identifying information when copied into a test fixture. Ordinary
+# named example directories and numeric user roots alone are not unique IDs.
+FNOS_MOUNT_PATH = re.compile(
+    r'''(?i)[/\\]vol[0-9]+[/\\](?:[0-9]+-[0-9]+-[0-9a-f]{8,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=$|[/\\\s"'<>])''')
 URL_CREDENTIALS = re.compile(r"https?://[^\s/@:'\"]+:[^\s/@'\"]+@")
 IDENTITY_LITERAL = re.compile(r'''(?i)["'](?:uk|user_id|uid|account_id|netdisk_name|baidu_name|username)["']\s*:\s*["']([^"']{3,})["']''')
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
@@ -315,6 +320,8 @@ def scan_bytes(path, content, *, revision=None, image=False):
             add("credential_in_url", number)
         if LOCAL_USER_PATH.search(line) and not fixture:
             add("personal_local_path", number)
+        if FNOS_MOUNT_PATH.search(line.replace("\\/", "/")):
+            add("personal_fnos_mount_path", number)
         for match in IDENTITY_LITERAL.finditer(line):
             if not fixture and not synthetic_value(match[1]):
                 add("account_identity_literal", number)

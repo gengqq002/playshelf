@@ -67,6 +67,27 @@ class ReleasePatternTests(unittest.TestCase):
         self.assertEqual(audit.scan_bytes("server.py", content)[0].severity, "error")
         self.assertEqual(audit.scan_bytes("tests/test_example.py", content)[0].severity, "review")
 
+    def test_fnos_unique_mount_paths_block_in_source_tests_and_image(self):
+        identity = "1000-4-" + secrets.token_hex(4)
+        directory = "/vol02/" + identity + "/downloads"
+        for path in ("server.py", "tests/test_example.py", "layer!app/source.tar.gz!tests/test_example.py"):
+            for value in (directory, directory.replace("/", "\\/"), directory.replace("/", "\\")):
+                with self.subTest(path=path, escaped=value != directory):
+                    findings = audit.scan_bytes(path, value.encode(), image=path.startswith("layer!"))
+                    matches = [f for f in findings if f.kind == "personal_fnos_mount_path"]
+                    self.assertEqual(len(matches), 1)
+                    self.assertEqual(matches[0].severity, "error")
+                    self.assertNotIn(identity, json.dumps([audit.asdict(f) for f in findings]))
+
+    def test_fnos_uuid_root_blocks_but_generic_examples_do_not(self):
+        groups = [secrets.token_hex(n) for n in (4, 2, 2, 2, 6)]
+        content = ("/vol1/" + "-".join(groups)).encode()
+        self.assertEqual(audit.scan_bytes("tests/test_example.py", content)[0].kind, "personal_fnos_mount_path")
+        examples = ["/vol1/example/downloads/ps5-store", "/vol02/shared", "/vol1/1000/downloads",
+                    "/vol1/example-user/downloads", "/vol2/<user-id>/downloads"]
+        for value in examples:
+            self.assertEqual(audit.scan_bytes("docs/FNOS.md", value.encode()), [])
+
     def test_sqlite_magic_is_detected_even_when_renamed(self):
         findings = audit.scan_bytes("web/innocent.bin", b"SQLite format 3\0" + bytes(64), image=True)
         self.assertEqual(findings[0].kind, "sqlite_database_content")
