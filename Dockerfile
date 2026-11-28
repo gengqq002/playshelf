@@ -20,8 +20,10 @@ RUN echo "657392621152ba79a4caf6942eaf3b26ec56b25b03d39456ae227fc680434742  $(co
 
 FROM runtime AS app
 WORKDIR /app
+# librsvg reads SVG directly. The desktop SQLite MIME description is unused.
 RUN apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 -o APT::Update::Error-Mode=any update \
     && apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=30 install -y --no-install-recommends python3-pil librsvg2-bin \
+    && rm -f /usr/share/mime/application/vnd.sqlite3.xml \
     && rm -rf /var/lib/apt/lists/*
 COPY build/zxing-cpp.whl /tmp/zxing-cpp.whl
 RUN echo '4e4731740113992feb35601c5c322aac7c96a7d89c5b956337c95ff53c8a3a65  /tmp/zxing-cpp.whl' | sha256sum -c - \
