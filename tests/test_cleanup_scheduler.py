@@ -1,6 +1,8 @@
 """Real worker timing with synthetic files; no NAS, PS5 or cloud connections."""
+import io
 import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import time
@@ -77,6 +79,7 @@ class CleanupTests(unittest.TestCase):
             self.assertEqual(self.app.db.get_job(other)["phase"], "downloading")
             self.assertFalse(final.exists())
             self.assertEqual(keep.read_text(), "external file")
+            self.assertEqual((final.parent / ".owner").read_text().strip(), completed["owner"])
         finally:
             release.set()
             self.wait_for(lambda: other not in self.app.active_jobs)
@@ -89,7 +92,12 @@ class CleanupTests(unittest.TestCase):
         self.app = server.create_app(self.config, self.baidu, self.engine)
         self.background()
         self.wait_for(lambda: bool(self.app.db.get_job(job["id"])["cleaned_at"]))
-        self.assertFalse(final.exists())
+        self.wait_for(lambda: not final.parent.exists())
+        retained = self.app.public_job(self.app.db.get_job(job["id"]))
+        self.assertEqual(retained["id"], job["id"])
+        self.assertEqual(retained["phase"], "completed")
+        self.assertEqual(retained["installation"], job["installation"])
+        self.assertEqual(retained["cleanup_state"], "cleaned")
         first = self.app.cleanup_worker
         self.app.start()
         self.assertIs(self.app.cleanup_worker, first)
@@ -264,6 +272,119 @@ class CleanupTests(unittest.TestCase):
         self.assertFalse(volume_directory.exists())
         self.assertFalse(Path(job["local_path"]).exists())
         self.assertTrue(self.app.db.get_job(job["id"])["cleaned_at"])
+
+    def test_multivolume_cleanup_removes_job_directory_only_after_expiry(self):
+        self.app.change_settings({"download_subdir": "games/library"})
+        job = self.archive()
+        package = Path(job["local_path"])
+        task_directory = package.parent
+        parent = task_directory.parent
+        sibling = parent / "unrelated"
+        sibling.mkdir()
+        volumes = [Path(volume["local_path"]) for volume in job["archive_files"]]
+        self.assertGreater(len(volumes), 1)
+        self.app.db.update(job["id"], cleanup_at=1000)
+        self.app.cleanup_once(now=999)
+        self.assertTrue(package.is_file())
+        self.assertTrue(all(path.is_file() for path in volumes))
+        self.assertTrue((task_directory / ".owner").is_file())
+        self.app.cleanup_once(now=1000)
+        self.assertFalse(task_directory.exists())
+        self.assertTrue(sibling.is_dir())
+        stored = self.app.db.get_job(job["id"])
+        self.assertEqual(stored["phase"], "completed")
+        self.assertEqual(stored["archive_files"], job["archive_files"])
+        self.assertEqual(stored["completed_at"], job["completed_at"])
+        self.assertTrue(stored["cleaned_at"])
+        self.app.cleanup_once(now=1001)
+        self.assertFalse(task_directory.exists())
+        self.assertEqual(self.app.db.get_job(job["id"])["cleaned_at"], stored["cleaned_at"])
+
+    def test_untracked_file_inside_volumes_keeps_directory_and_owner(self):
+        job = self.archive()
+        package = Path(job["local_path"])
+        volumes = [Path(volume["local_path"]) for volume in job["archive_files"]]
+        keep = volumes[0].parent / ".keep"
+        keep.write_bytes(b"not downloaded by this job")
+        self.app.cleanup_once()
+        self.assertTrue(self.app.db.get_job(job["id"])["cleaned_at"])
+        self.assertFalse(package.exists())
+        self.assertTrue(all(not path.exists() for path in volumes))
+        self.assertEqual(keep.read_bytes(), b"not downloaded by this job")
+        self.assertEqual((package.parent / ".owner").read_text().strip(), job["owner"])
+
+    def test_changed_owner_protects_the_directory_and_package(self):
+        job, final = self.installed()
+        marker = final.parent / ".owner"
+        marker.write_text("different owner")
+        self.app.cleanup_once(now=job["cleanup_at"] + 1)
+        self.assertTrue(final.is_file())
+        self.assertEqual(marker.read_text(), "different owner")
+        stored = self.app.db.get_job(job["id"])
+        self.assertIsNone(stored["cleaned_at"])
+        self.assertTrue(stored["cleanup_error"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux process mount table")
+    def test_bind_mount_inside_task_blocks_cleanup_but_shared_download_mount_allows_it(self):
+        self.app.change_settings({"download_subdir": "shared games"})
+        job, package = self.installed()
+        directory = package.parent
+        # A same-device bind mount can bypass os.path.ismount. Model the kernel
+        # mount table including escaped spaces, without requiring mount privileges.
+        def mount_record(path):
+            return b"35 22 8:1 / " + os.fsencode(path).replace(b" ", br"\040") + b" rw - ext4 /dev/test rw\n"
+        mounted_paths = [directory.parent, directory.with_name(directory.name + "-other"), package]
+        def open_mountinfo(path, *args, **kwargs):
+            if path == "/proc/self/mountinfo":
+                return io.BytesIO(b"".join(mount_record(p) for p in mounted_paths))
+            return open(path, *args, **kwargs)
+        with patch.object(server, "open", side_effect=open_mountinfo, create=True):
+            self.app.cleanup_once(now=job["cleanup_at"] + 1)
+            self.assertTrue(package.is_file())
+            self.assertIsNone(self.app.db.get_job(job["id"])["cleaned_at"])
+            self.assertIn("挂载", self.app.db.get_job(job["id"])["cleanup_error"])
+            mounted_paths.remove(package)
+            self.app.cleanup_once(now=job["cleanup_at"] + 2)
+            self.assertFalse(directory.exists())
+            self.assertTrue(directory.parent.is_dir())
+            self.assertTrue(self.app.db.get_job(job["id"])["cleaned_at"])
+
+    def interrupted_rmdir(self):
+        job, package = self.installed()
+        directory = package.parent
+        original = self.app.cache._remove_item
+        def fail_final_rmdir(item):
+            if item["is_dir"] and self.app.root / item["path"] == directory:
+                raise OSError("injected rmdir failure after unlinking marker")
+            return original(item)
+        self.app.db.update(job["id"], cleanup_at=0)
+        with patch.object(self.app.cache, "_remove_item", side_effect=fail_final_rmdir):
+            self.app.cleanup_once()
+        self.assertTrue(directory.is_dir())
+        self.assertEqual(list(directory.iterdir()), [])
+        return job, directory
+
+    def test_restart_retries_own_empty_directory_after_owner_has_been_removed(self):
+        job, directory = self.interrupted_rmdir()
+        self.app.close()
+        self.app.db.conn.close()
+        self.app = server.create_app(self.config, self.baidu, self.engine)
+        self.app.cleanup_once()
+        self.assertFalse(directory.exists())
+        retained = self.app.db.get_job(job["id"])
+        self.assertEqual(retained["phase"], "completed")
+        self.assertTrue(retained["cleaned_at"])
+        self.assertIsNone(retained["cleanup_error"])
+
+    def test_rmdir_retry_preserves_replacement_even_when_it_is_empty(self):
+        job, directory = self.interrupted_rmdir()
+        previous = directory.with_name("original-directory")
+        directory.rename(previous)
+        directory.mkdir()
+        self.app.cleanup_once()
+        self.assertTrue(directory.is_dir())
+        self.assertTrue(previous.is_dir())
+        self.assertEqual(self.app.db.get_job(job["id"])["phase"], "completed")
 
     def test_apply_immediate_policy_to_old_success_does_not_touch_other_tasks(self):
         job, final = self.installed()

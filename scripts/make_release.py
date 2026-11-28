@@ -14,7 +14,7 @@ from audit_release import audit_source, write_source_archive
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', default='0.1.3')
+    parser.add_argument('--version', default='0.1.4')
     parser.add_argument('--include-untracked', action='store_true')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9.-]+)?', args.version):

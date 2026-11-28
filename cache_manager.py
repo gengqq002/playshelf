@@ -282,7 +282,10 @@ class CacheManager:
         expected = {(relative, True), (relative + "/.owner", False)}
         if actual != expected and actual != expected | {(relative + "/volumes", True)}:
             return False
-        marker = self.app.root / relative / ".owner"
+        return self._owner_matches(self.app.root / relative / ".owner", job)
+
+    @staticmethod
+    def _owner_matches(marker, job):
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             with os.fdopen(os.open(marker, flags), "rb") as stream:
@@ -293,6 +296,55 @@ class CacheManager:
                 return bool(owner) and stream.read(1025).strip() == owner.encode("utf-8")
         except OSError:
             return False
+
+    def finish_expired_directory(self, relative, job):
+        """After verified payload deletion, prune only the private task skeleton.
+
+        Commit its identities before unlinking the ownership marker. A restart
+        can then finish an empty directory even after that marker is gone.
+        The caller holds the job control lock and checks cleanup eligibility.
+        """
+        directory = self._path(relative)
+        pending = job.get("pending_directory_cleanup")
+        if pending is not None and not directory.exists():
+            return  # rmdir succeeded before the completion record was saved.
+        root_identity = self._identity(directory)
+        if not stat.S_ISDIR(root_identity[-1]):
+            raise CacheError("任务缓存目录类型发生变化", 409)
+        if not root_identity[1] or os.path.ismount(directory):
+            raise CacheError("任务目录的文件系统身份无法安全核验", 409)
+        marker = directory / ".owner"
+        if pending is None:
+            # Unknown files or subdirectories belong to the user. Preserve the
+            # whole skeleton, including its marker, if anything else remains.
+            if any(child.name not in {".owner", "volumes"} for child in directory.iterdir()):
+                return
+            owner_identity = self._identity(marker)
+            owner_ctime = marker.lstat().st_ctime_ns
+            if not self._owner_matches(marker, job):
+                raise CacheError("清理目录时任务归属标记不匹配", 409)
+            volumes = directory / "volumes"
+            if volumes.is_symlink():
+                raise CacheError("分卷目录不能是符号链接", 409)
+            if volumes.exists():
+                if not job.get("archive") or not volumes.is_dir() or next(volumes.iterdir(), None) is not None:
+                    return
+                if os.path.ismount(volumes):
+                    raise CacheError("分卷目录是独立挂载点，已保留", 409)
+                self._remove_item({"path": relative + "/volumes", "is_dir": True,
+                                   "identity": self._identity(volumes), "parent_identity": root_identity[:2]})
+            pending = {"directory": root_identity, "marker": owner_identity, "marker_ctime_ns": owner_ctime}
+            self.app.db.update(job["id"], pending_directory_cleanup=pending)
+        if root_identity[:2] != pending["directory"][:2]:
+            raise CacheError("清理中的任务目录已被替换", 409)
+        if any(child.name != ".owner" for child in directory.iterdir()):
+            raise CacheError("清理中的任务目录出现新内容，已保留", 409)
+        if marker.exists() or marker.is_symlink():
+            if not self._owner_matches(marker, job):
+                raise CacheError("清理目录时任务归属标记不匹配", 409)
+            self._remove_item({"path": relative + "/.owner", "is_dir": False, "identity": pending["marker"],
+                               "ctime_ns": pending["marker_ctime_ns"], "parent_identity": root_identity[:2]})
+        self._remove_item({"path": relative, "is_dir": True, "identity": pending["directory"]})
 
     def preview(self, data):
         paths = data.get("paths")
@@ -398,6 +450,10 @@ class CacheManager:
                     newfd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                     os.close(fd)
                     fd = newfd
+                if "parent_identity" in item:
+                    parent = os.fstat(fd)
+                    if [parent.st_dev, parent.st_ino] != item["parent_identity"]:
+                        raise CacheError("清理中的父目录已被替换", 409)
                 current = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
                 expected = item["identity"]
                 if (current.st_dev, current.st_ino, stat.S_IFMT(current.st_mode)) != (expected[0], expected[1], expected[4]):
@@ -414,6 +470,8 @@ class CacheManager:
                 os.close(fd)
         else:
             self._path(str(Path(item["path"]).parent).replace("\\", "/"), allow_root=True) if len(parts) > 1 else self.app.check_storage()
+            if "parent_identity" in item and self._identity(path.parent)[:2] != item["parent_identity"]:
+                raise CacheError("清理中的父目录已被替换", 409)
             current = self._identity(path)
             if current[:2] != item["identity"][:2] or (not item["is_dir"] and current != item["identity"]):
                 raise CacheError("文件在清理期间变化，已停止", 409)

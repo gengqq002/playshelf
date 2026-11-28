@@ -1859,6 +1859,29 @@ class StoreApp:
         return {"path": path.relative_to(self.root).as_posix(), "is_dir": False, "size": before[2],
                 "identity": [*before[:4], stat.S_IFREG], "ctime_ns": before[4]}
 
+    def _checked_cleanup_relative(self, job):
+        if not re.fullmatch(r"[0-9a-f]{32}", job["id"]):
+            raise StoreError("任务目录标识无效", 409)
+        relative = posixpath.join(download_subdir(job.get("download_subdir", "")), job["id"])
+        directory = self.cache._path(relative)
+        if os.path.ismount(directory) or os.path.ismount(directory / "volumes"):
+            raise StoreError("任务目录含独立挂载，已停止清理", 409)
+        if sys.platform.startswith("linux"):
+            # ismount alone misses bind mounts on the same filesystem, including
+            # individual files. mountinfo's fifth field is the escaped mountpoint.
+            mount_path = os.fsencode(directory.resolve()).replace(b"\\", b"\\134").replace(b" ", b"\\040")
+            mount_path = mount_path.replace(b"\t", b"\\011").replace(b"\n", b"\\012")
+            with open("/proc/self/mountinfo", "rb") as mounts:
+                for line in mounts:
+                    point = line.split(None, 5)[4]
+                    if point == mount_path or point.startswith(mount_path + b"/"):
+                        raise StoreError("任务目录含独立挂载，已停止清理", 409)
+        return relative
+
+    def _finish_expired_cache(self, job, relative):
+        self.cache.finish_expired_directory(relative, job)
+        self.db.update(job["id"], cleaned_at=timestamp(), cleanup_error=None, pending_directory_cleanup=None)
+
     def cleanup_once(self, now=None):
         if (self.stop_event.is_set() or not self.db.setting("auto_cleanup", True)
                 or not self._cleanup_run_lock.acquire(blocking=False)):
@@ -1879,6 +1902,10 @@ class StoreApp:
                             continue
                         self.cleanup_jobs.add(job_id)
                         claimed = True
+                        relative = self._checked_cleanup_relative(job)
+                        if job.get("pending_directory_cleanup") is not None:
+                            self._finish_expired_cache(job, relative)
+                            continue
                     # Large archives must not block progress/cancel/config APIs
                     # while reading all bytes. Manual cache mutations reject
                     # the claimed job until this pass releases it.
@@ -1891,6 +1918,7 @@ class StoreApp:
                         current = self.db.get_job(job_id)
                         if current != job or not self._cleanup_guard(current, now):
                             continue
+                        self._checked_cleanup_relative(current)
                         self.job_paths(current)
                         # Check ALL files again before the first deletion, then
                         # use the existing no-follow, dir-fd-relative remover.
@@ -1900,7 +1928,7 @@ class StoreApp:
                                 raise StoreError("清理前文件发生变化，已停止", 409)
                         for item in manifest:
                             self.cache._remove_item(item)
-                        self.db.update(job_id, cleaned_at=timestamp(), cleanup_error=None)
+                        self._finish_expired_cache(current, relative)
                 except (StoreError, CacheError, OSError) as exc:
                     if not self.stop_event.is_set():
                         self.db.update(job_id, cleanup_error=safe_error(exc))
