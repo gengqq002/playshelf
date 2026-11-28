@@ -186,6 +186,8 @@ class CloudControl:
             raise CloudSettingsError("授权会话不存在或服务已重启，请重新发起授权", 404)
         if action == "status":
             return self.auth.status(identity)
+        if action == "check" and isinstance(data, dict) and not data:
+            return self.auth.check(identity)
         if action == "cancel":
             if data:
                 raise CloudSettingsError("取消授权不接受额外参数")

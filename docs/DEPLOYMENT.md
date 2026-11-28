@@ -11,14 +11,14 @@
 
 ## 2. 取得部署文件
 
-v0.1.1 镜像为 `ghcr.io/gengqq002/playshelf:0.1.1`。源码仓库与镜像均公开，普通安装无需登录 GitHub，也不需要 Git、Python 或本地构建。
+v0.1.2 镜像为 `ghcr.io/gengqq002/playshelf:0.1.2`。源码仓库与镜像均公开，普通安装无需登录 GitHub，也不需要 Git、Python 或本地构建。
 
 在 NAS 上的新空目录执行：
 
 ```sh
 mkdir playshelf && cd playshelf
-docker pull ghcr.io/gengqq002/playshelf:0.1.1
-docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.1 \
+docker pull ghcr.io/gengqq002/playshelf:0.1.2
+docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.2 \
   /opt/playshelf-deploy/deploy.tar.gz | tar -xz
 cp .env.example .env
 ```
@@ -27,7 +27,7 @@ cp .env.example .env
 
 ## 3. 配置目录并启动
 
-编辑 `.env`，填写本机 NAS 地址和持久化目录。保持 `IMAGE_TAG=0.1.1` 可固定本次版本。
+编辑 `.env`，填写本机 NAS 地址和持久化目录。保持 `IMAGE_TAG=0.1.2` 可固定本次版本。
 
 | 变量 | 用途 | 默认／要求 |
 |---|---|---|
@@ -38,7 +38,7 @@ cp .env.example .env
 | `STATE_DIR` | 数据库、访问密钥、设置、封面和 Engine 身份 | `./data/state` |
 | `DOWNLOAD_DIR` | 分卷、安装包、解压结果及暂存目录 | `./data/downloads` |
 | `BDPAN_DIR` | 该安装者自己的百度 CLI 授权目录 | `./data/bdpan` |
-| `IMAGE_TAG` | 公共镜像版本标签 | `0.1.1` |
+| `IMAGE_TAG` | 公共镜像版本标签 | `0.1.2` |
 | `TZ` | 容器时区 | `Asia/Shanghai` |
 
 ```sh
@@ -78,7 +78,7 @@ docker compose exec store cat /state/admin-token
 
 ## 5. 百度网盘授权
 
-在“网盘管理”选择百度 CLI 授权，阅读并确认官方提示，打开官方链接，用自己的百度账号完成授权，再回商店等待检测。百度 CLI 流程不需要输入一次性授权码。凭据由 CLI 保存在独立的 `/bdpan-config` 挂载目录，页面不返回 Token、Cookie 或凭据文件内容。
+在“网盘管理”选择百度 CLI 授权，阅读并确认官方提示，打开官方链接，用自己的百度账号完成授权，再回商店点击“已在百度完成授权，检查一次”。百度 CLI 流程不需要输入一次性授权码。凭据由 CLI 保存在独立的 `/bdpan-config` 挂载目录，页面不返回 Token、Cookie 或凭据文件内容。
 
 已有授权可直接检测。授权到期时间、服务端访问状态和会员类型分开显示；网络失败不等于授权失效，普通 VIP／SVIP 也不能证明 NAS 专属权益可用。官方行为见 [百度认证指南](https://github.com/baidu-netdisk/bdpan-storage/blob/baidu-drive/v1.7.8/skills/baidu-drive/reference/authentication.md)。
 
@@ -146,7 +146,7 @@ docker compose ps
 
 ```sh
 mkdir playshelf-source && cd playshelf-source
-docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.1 \
+docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.2 \
   /usr/local/share/playshelf/source.tar.gz | tar -xz
 ```
 
@@ -157,7 +157,7 @@ git init
 git add .
 python3 scripts/prepare_build.py
 python3 scripts/prepare_build.py --verify-only
-python3 scripts/make_release.py --version 0.1.1
+python3 scripts/make_release.py --version 0.1.2
 cp .env.example .env
 # 编辑 .env 并创建实际挂载目录。
 mkdir -p data/state data/downloads data/bdpan

@@ -22,8 +22,11 @@ def whoami(valid):
 
 
 def baidu_pending(url="https://pan.baidu.com/oauth?response_type=cli&key=PRIVATE"):
-    return result({"code": 0, "data": {"status": "authorization_required", "auth_url": url,
-                                     "access_token": "SECRET", "message": "SECRET"}})
+    # Actual bundled bdpan 3.9.0 contract: exit 1, JSON code 2, string prompt
+    # in error. Values below are synthetic; never retain a live auth URL.
+    return result({"code": 2, "error": "请在官方网页完成授权", "data": {
+        "status": "authorization_required", "auth_url": url,
+        "access_token": "SECRET", "message": "SECRET"}}, 1)
 
 
 class FakeRunner:
@@ -118,26 +121,101 @@ class AuthorizationTests(unittest.TestCase):
         again = manager.start("bdpan", True)
         self.assertEqual(again["id"], session["id"])
         for _ in range(10):
+            self.clock += 4
             manager.status(session["id"])
         self.assertEqual(len(runner.calls), 2)
         self.assertIn("--auth-confirmed", runner.calls[1][0])
         self.clock += 4
-        manager.status(session["id"])
+        manager.check(session["id"])
         done = self.settled(manager, session["id"], expected="succeeded")
         self.assertIsNone(done["url"])
         self.assertNotIn("--auth-confirmed", runner.calls[3][0])
 
-    def test_baidu_poll_does_not_autoaccept_new_agreement_or_new_url(self):
-        responses = [result({"code": 0, "data": {"status": "confirmation_required"}}),
+    def test_baidu_check_does_not_autoaccept_new_agreement_or_new_url(self):
+        responses = [result({"code": 2, "error": "请确认", "data": {"status": "confirmation_required"}}, 1),
                      baidu_pending("https://pan.baidu.com/oauth?key=DIFFERENT")]
         for response in responses:
             manager, runner = self.manager([whoami(False), baidu_pending(), whoami(False), response])
             session = manager.start("bdpan", True)
             self.settled(manager, session["id"], expected="awaiting_browser")
             self.clock += 4
-            manager.status(session["id"])
+            manager.check(session["id"])
             self.settled(manager, session["id"], expected="failed")
             self.assertEqual(len(runner.calls), 4)
+
+    def test_baidu_check_can_remain_pending_without_issuing_new_consent(self):
+        manager, runner = self.manager([whoami(False), baidu_pending(), whoami(False), baidu_pending()])
+        session = manager.start("bdpan", True)
+        waiting = self.settled(manager, session["id"], expected="awaiting_browser")
+        manager.check(session["id"])
+        checked = self.settled(manager, session["id"], expected="awaiting_browser")
+        self.assertEqual(checked["url"], waiting["url"])
+        self.assertNotIn("--auth-confirmed", runner.calls[3][0])
+        self.clock += 60
+        manager.status(session["id"])
+        self.assertEqual(len(runner.calls), 4)
+
+    def test_baidu_control_states_have_specific_messages(self):
+        for state, message in [("confirmation_required", "重新确认"), ("upgrade_required", "升级")]:
+            with self.subTest(state=state):
+                manager, runner = self.manager([whoami(False), result({"code": 2,
+                    "error": "SECRET", "data": {"status": state}}, 1)])
+                session = manager.start("bdpan", True)
+                failed = self.settled(manager, session["id"], expected="failed")
+                self.assertIn(message, failed["message"])
+                self.assertNotIn("SECRET", json.dumps(failed))
+                self.assertEqual(len(runner.calls), 2)
+
+    def test_baidu_pending_cannot_hide_command_errors_or_unsafe_urls(self):
+        responses = []
+        for code, exit_code in [(2, 2), (2, 0), (0, 1), (3, 1), ("2", 1), (True, 1)]:
+            response = baidu_pending()
+            response.payload["code"], response.returncode = code, exit_code
+            responses.append(response)
+        for field, value in [("errno", 403), ("success", False), ("ok", False),
+                             ("result", "fail"), ("error", {"message": "failure"})]:
+            response = baidu_pending()
+            response.payload[field] = value
+            responses.append(response)
+        for field, value in [("errno", 403), ("code", 2), ("error", "network failure"),
+                             ("success", False), ("status", "authenticated")]:
+            response = baidu_pending()
+            response.payload["data"][field] = value
+            responses.append(response)
+        responses.extend([baidu_pending("https://pan.baidu.com.evil.invalid/"),
+                          result({"code": 2, "data": None}, 1), result(None, 1)])
+        for response in responses:
+            with self.subTest(response=response.payload):
+                notified = []
+                manager, runner = self.manager([whoami(False), response], on_success=notified.append)
+                session = manager.start("bdpan", True)
+                failed = self.settled(manager, session["id"], expected="failed")
+                self.assertIsNone(failed["url"])
+                self.assertFalse(notified)
+                self.assertEqual(len(runner.calls), 2)
+
+    def test_check_is_single_flight_and_cancelled_result_cannot_succeed(self):
+        entered, release = threading.Event(), threading.Event()
+        def blocked(argv, **kwargs):
+            entered.set()
+            release.wait(3)
+            return whoami(True)
+        notified = []
+        manager, runner = self.manager([whoami(False), baidu_pending(), blocked], on_success=notified.append)
+        session = manager.start("bdpan", True)
+        self.settled(manager, session["id"], expected="awaiting_browser")
+        manager.check(session["id"])
+        self.assertTrue(entered.wait(2))
+        try:
+            with self.assertRaises(CloudAuthorizationError):
+                manager.check(session["id"])
+            self.assertEqual(manager.status(session["id"])["state"], "checking")
+            manager.cancel(session["id"])
+        finally:
+            release.set()
+        self.settled(manager, session["id"], expected="cancelled")
+        self.assertFalse(notified)
+        self.assertEqual(len(runner.calls), 3)
 
     def test_cross_channel_authorization_is_serialized(self):
         manager, _ = self.manager([whoami(False), baidu_pending()])

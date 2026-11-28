@@ -3,11 +3,13 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
 import threading
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cloud_control
 from cloud_settings import CloudSettings, CloudSettingsError
+from cloud_authorization import AuthorizationResult, CloudAuthorization, CloudAuthorizationError
 from fnos_download import FnosError
 from fnos_store import FnosStore
 import server
@@ -318,6 +320,7 @@ class CloudControlHttpTests(unittest.TestCase):
                   ("POST", "/api/cloud/fnos/bind", {}), ("POST", "/api/cloud/fnos/mapping", {}),
                   ("POST", "/api/cloud/auth/start", {"channel": "bdpan", "accepted": True}),
                   ("GET", "/api/cloud/auth/" + "a" * 32, None),
+                  ("POST", "/api/cloud/auth/" + "a" * 32 + "/check", {}),
                   ("POST", "/api/cloud/auth/" + "a" * 32 + "/code", {"code": "synthetic"}),
                   ("POST", "/api/cloud/auth/" + "a" * 32 + "/cancel", {}))
         with patch.object(self.app.cloud, "start_auth") as authorize:
@@ -339,6 +342,101 @@ class CloudControlHttpTests(unittest.TestCase):
         for channel in ([], {}, None, "unknown"):
             status, _, _ = self.request("POST", "/api/cloud/auth/start", {"channel": channel, "accepted": True}, self.app.token)
             self.assertIn(status, (400, 409))
+
+    def test_authorization_check_is_post_only_and_requires_empty_body(self):
+        identity = "a" * 32
+        auth = Mock()
+        auth.status.return_value = {"id": identity, "channel": "bdpan", "state": "awaiting_browser"}
+        auth.check.return_value = {"id": identity, "channel": "bdpan", "state": "checking"}
+        self.app.cloud.auth = auth
+        for _ in range(3):
+            status, _, _ = self.request("GET", "/api/cloud/auth/" + identity, token=self.app.token)
+            self.assertEqual(status, 200)
+        self.assertEqual(auth.status.call_count, 3)
+        auth.check.assert_not_called()
+        status, _, _ = self.request("GET", "/api/cloud/auth/" + identity + "/check", token=self.app.token)
+        self.assertEqual(status, 404)
+        for body in ({"accepted": True}, {"code": "synthetic"}, {"channel": "fnos"}, []):
+            with self.subTest(body=body):
+                status, _, _ = self.request("POST", "/api/cloud/auth/" + identity + "/check", body, self.app.token)
+                self.assertEqual(status, 400)
+        auth.check.assert_not_called()
+        status, headers, body = self.request("POST", "/api/cloud/auth/" + identity + "/check", {}, self.app.token)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["state"], "checking")
+        self.assertIn("no-store", headers["Cache-Control"])
+        auth.check.assert_called_once_with(identity)
+
+    def test_authorization_check_errors_are_not_reported_as_success(self):
+        identity = "b" * 32
+        auth = Mock()
+        self.app.cloud.auth = auth
+        for status, code in ((404, "session_not_found"), (409, "authorization_busy"), (409, "invalid_state")):
+            with self.subTest(code=code):
+                auth.check.side_effect = CloudAuthorizationError("本次授权暂不能检查", status, code)
+                response, _, body = self.request("POST", "/api/cloud/auth/" + identity + "/check", {}, self.app.token)
+                self.assertEqual(response, status)
+                self.assertNotEqual(json.loads(body).get("state"), "succeeded")
+
+    def test_status_reads_never_claim_and_concurrent_manual_checks_claim_only_once(self):
+        # Real state machine with a strictly synthetic runner: no subprocess,
+        # network, real authorization, or existing account directory is used.
+        calls, calls_lock = [], threading.Lock()
+        claim_started, release_claim = threading.Event(), threading.Event()
+        claimed = threading.Event()
+        def run(argv, **kwargs):
+            with calls_lock:
+                calls.append(list(argv))
+            if argv[1] == "whoami":
+                return AuthorizationResult(0, {"authenticated": claimed.is_set(), "has_valid_token": claimed.is_set()})
+            self.assertEqual(argv[1], "login")
+            if "--auth-confirmed" in argv:
+                return AuthorizationResult(1, {"code": 2, "error": "等待用户授权", "data": {
+                    "status": "authorization_required", "auth_url": "https://pan.baidu.com/oauth?key=SYNTHETIC"}})
+            claim_started.set()
+            if not release_claim.wait(3):
+                raise AssertionError("test did not release synthetic claim")
+            claimed.set()
+            return AuthorizationResult(0, {"code": 0, "data": {"status": "authenticated"}})
+        auth = CloudAuthorization(runner=Mock(run=run), bdpan_auth_dir=str(self.config.data_dir / "synthetic-auth"))
+        self.app.cloud.auth = auth
+        session = auth.start("bdpan", accepted=True)
+        path = "/api/cloud/auth/" + session["id"]
+        def settled(expected):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                with auth._lock:
+                    current = auth._sessions[session["id"]]
+                    if not current.inflight:
+                        self.assertEqual(current.state, expected)
+                        return
+                time.sleep(.005)
+            self.fail("synthetic authorization did not settle")
+        try:
+            settled("awaiting_browser")
+            with calls_lock:
+                before = len(calls)
+            for _ in range(4):
+                self.assertEqual(self.request("GET", path, token=self.app.token)[0], 200)
+            with calls_lock:
+                self.assertEqual(len(calls), before)
+            status, _, body = self.request("POST", path + "/check", {}, self.app.token)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(body)["state"], "checking")
+            self.assertTrue(claim_started.wait(2))
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                requests = [pool.submit(self.request, "POST", path + "/check", {}, self.app.token) for _ in range(2)]
+                self.assertEqual([future.result(2)[0] for future in requests], [409, 409])
+            for _ in range(3):
+                self.assertEqual(self.request("GET", path, token=self.app.token)[0], 200)
+            with calls_lock:
+                self.assertEqual(len([argv for argv in calls if argv[1] == "login" and "--auth-confirmed" not in argv]), 1)
+            release_claim.set()
+            settled("succeeded")
+            self.assertEqual(self.request("POST", path + "/check", {}, self.app.token)[0], 409)
+        finally:
+            release_claim.set()
+            auth.close()
 
 
 if __name__ == "__main__":

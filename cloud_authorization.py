@@ -191,6 +191,35 @@ def _object(result, *, require_code=False):
     return value
 
 
+def _baidu_login_data(result):
+    """Decode login's control-flow response separately from command success.
+
+    The bundled bdpan 3.9.0 emits process exit 1 / JSON code 2 for a browser
+    authorization request. Its top-level string `error` contains the prompt,
+    not a command failure. Never relax whoami/fnOS or accept arbitrary exits.
+    """
+    value = result.payload
+    if not isinstance(value, dict) or not isinstance(value.get("data"), dict):
+        raise CloudAuthorizationError("百度授权结果缺少状态", 502, "invalid_response")
+    data = value["data"]
+    state = data.get("status")
+    interrupted = state in {"authorization_required", "confirmation_required", "upgrade_required"}
+    control_response = (interrupted and type(value.get("code")) is int
+                        and value["code"] == 2 and result.returncode == 1)
+    if control_response:
+        if value.get("error") is not None and not isinstance(value["error"], str):
+            raise CloudAuthorizationError("百度授权响应格式无法核验", 502, "invalid_response")
+        # Only the observed control-flow envelope is exempt. Nested failures,
+        # errno and contradictory success flags still fail closed.
+        normalized = {**value, "code": 0, "error": None}
+        _object(AuthorizationResult(0, normalized), require_code=True)
+    else:
+        _object(result, require_code=True)
+        if result.returncode:
+            raise CloudAuthorizationError("百度授权请求未成功；未自动重试", 502, "authorization_failed")
+    return data
+
+
 @dataclass(repr=False)
 class _Session:
     id: str
@@ -202,7 +231,6 @@ class _Session:
     url: str | None = None
     message: str = "正在检查现有授权"
     inflight: bool = False
-    next_poll: float = 0
     code_used: bool = False
     notified: bool = False
     stop: threading.Event = field(default_factory=threading.Event)
@@ -216,18 +244,17 @@ _PUBLIC = ("id", "channel", "state", "url", "message", "expires_at")
 class CloudAuthorization:
     def __init__(self, *, bdpan_command="bdpan", bdpan_auth_dir=None,
                  skill_version="1.7.8", fnos_config=None, runner=None,
-                 on_success=None, timeout=300, poll_interval=3,
+                 on_success=None, timeout=300,
                  monotonic=time.monotonic, wall_time=time.time):
         if (not _plain(bdpan_command, 4096) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", skill_version)
-                or type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 300
-                or type(poll_interval) not in (int, float) or not math.isfinite(poll_interval) or poll_interval <= 0):
+                or type(timeout) not in (int, float) or not math.isfinite(timeout) or not 0 < timeout <= 300):
             raise CloudAuthorizationError("授权工具配置无效")
         self.bdpan_command = bdpan_command
         self.bdpan_auth_dir = bdpan_auth_dir or os.environ.get("BDPAN_CONFIG_DIR", "/bdpan-config")
         self.skill_version, self.fnos_config = skill_version, fnos_config
         self.runner = runner or AuthorizationRunner()
         self.on_success = on_success
-        self.timeout, self.poll_interval = timeout, poll_interval
+        self.timeout = timeout
         self.monotonic, self.wall_time = monotonic, wall_time
         self._lock = threading.RLock()
         self._sessions = {}
@@ -284,10 +311,16 @@ class CloudAuthorization:
     def status(self, identifier):
         with self._lock:
             session = self._get(identifier)
-            if (session.state == "awaiting_browser" and not session.inflight
-                    and self.monotonic() >= session.next_poll):
-                session.next_poll = self.monotonic() + self.poll_interval
-                self._launch(session, self._check_baidu)
+            return self._public(session)
+
+    def check(self, identifier):
+        """Claim once after the user confirms completion in Baidu's browser."""
+        with self._lock:
+            session = self._get(identifier)
+            if session.channel != "bdpan" or session.state != "awaiting_browser" or session.inflight:
+                raise CloudAuthorizationError("本次请求不能检查百度授权，请先检查状态", 409, "invalid_state")
+            session.state, session.message = "checking", "正在检查百度授权"
+            self._launch(session, self._check_baidu)
             return self._public(session)
 
     def submit(self, identifier, code):
@@ -413,17 +446,11 @@ class CloudAuthorization:
             if session.stop.is_set():
                 raise _Cancelled()
             session.state, session.url, session.message = state, url, message
-            session.next_poll = self.monotonic() + self.poll_interval
 
     def _baidu_login(self, session, *, confirmed):
         result = self._call(session, ["login", *(["--auth-confirmed"] if confirmed else [])], baidu=True)
-        value = _object(result, require_code=True)
-        data = value.get("data")
-        if not isinstance(data, dict):
-            raise CloudAuthorizationError("百度授权结果缺少状态", 502, "invalid_response")
+        data = _baidu_login_data(result)
         state = data.get("status")
-        if result.returncode:
-            raise CloudAuthorizationError("百度授权请求未成功；未自动重试", 502, "authorization_failed")
         if state == "authenticated":
             if not self._baidu_status(session):
                 raise CloudAuthorizationError("百度尚未确认已保存有效授权", 502, "authorization_failed")
@@ -432,7 +459,7 @@ class CloudAuthorization:
             url = _valid_url(data.get("auth_url"), "bdpan")
             if not confirmed and url != session.url:
                 raise CloudAuthorizationError("百度授权入口已变化，请重新确认本次授权", 409, "new_consent_required")
-            self._waiting(session, "awaiting_browser", url, "请在百度官方网页完成授权，本页会检查结果；无需粘贴授权码")
+            self._waiting(session, "awaiting_browser", url, "请在百度官方网页完成授权，再点击“检查一次”；无需粘贴授权码")
         elif state == "confirmation_required":
             raise CloudAuthorizationError("百度要求重新确认授权说明，请重新发起；未自动同意", 409, "new_consent_required")
         elif state == "upgrade_required":

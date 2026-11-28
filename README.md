@@ -23,14 +23,14 @@ Linux NAS 在同一次任务执行中，可复用未变化文件的校验结果�
 
 ## 部署
 
-v0.1.1 的公共镜像为 `ghcr.io/gengqq002/playshelf:0.1.1`，目标平台为 Linux `amd64` NAS。使用 Docker Engine 与 Docker Compose v2，也可由 Dockge 管理；ARM64 尚未适配。
+v0.1.2 的公共镜像为 `ghcr.io/gengqq002/playshelf:0.1.2`，目标平台为 Linux `amd64` NAS。使用 Docker Engine 与 Docker Compose v2，也可由 Dockge 管理；ARM64 尚未适配。
 
 在 NAS 新建空目录，从镜像取出部署文件：
 
 ```sh
 mkdir playshelf && cd playshelf
-docker pull ghcr.io/gengqq002/playshelf:0.1.1
-docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.1 \
+docker pull ghcr.io/gengqq002/playshelf:0.1.2
+docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.1.2 \
   /opt/playshelf-deploy/deploy.tar.gz | tar -xz
 cp .env.example .env
 # 编辑 .env：填写本机 NAS_IP，确认三个持久化目录；PS5_ADDR 可留空。
@@ -85,7 +85,7 @@ docker compose exec store cat /state/admin-token
 docker run --rm --network none \
   -v "$PWD/tests:/app/tests:ro" -v "$PWD/scripts:/app/scripts:ro" \
   -e PYTHONPATH=/app:/opt/store-python \
-  ghcr.io/gengqq002/playshelf:0.1.1 python3 -m unittest discover -s /app/tests -v
+  ghcr.io/gengqq002/playshelf:0.1.2 python3 -m unittest discover -s /app/tests -v
 node --check web/app.js
 ```
 

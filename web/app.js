@@ -1566,7 +1566,7 @@
     const auth = state.cloudAuth, channel = state.cloudAuthChannel, active = Boolean(cloudAuthActive());
     const labels = { starting: '正在准备授权', awaiting_browser: '等待你完成浏览器授权', awaiting_code: '等待一次性授权码', running: '正在核验授权', checking: '正在核验授权', succeeded: '授权已完成', failed: '授权未完成', cancelled: '本次授权已取消', expired: '授权链接已过期' };
     $('cloud-auth-title').textContent = channel === 'fnos' ? '授权飞牛连接' : '授权百度账号';
-    $('cloud-auth-description').textContent = channel === 'fnos' ? '授权商店访问你配置的飞牛。百度账号仍需在飞牛官方百度应用中登录，之后回到本页检测并绑定。' : '使用你自己的百度账号，在百度官方页面完成授权；凭据由 NAS 上的官方 CLI 保管。';
+    $('cloud-auth-description').textContent = channel === 'fnos' ? '授权商店访问你配置的飞牛。百度账号仍需在飞牛官方百度应用中登录，之后回到本页检测并绑定。' : '使用你自己的百度账号，在百度官方页面完成授权，然后回到这里点击“已在百度完成授权，检查一次”。凭据由 NAS 上的官方 CLI 保管。';
     $('cloud-auth-status').textContent = state.cloudAuthBusy ? '正在处理，请稍候…' : auth ? labels[auth.state] : '请先阅读并勾选授权须知。';
     $('cloud-auth-message').textContent = typeof auth?.message === 'string' ? auth.message : '';
     $('cloud-auth-expiry').textContent = auth?.expires_at ? `本次授权有效期：${dateText(auth.expires_at)}` : '';
@@ -1579,8 +1579,8 @@
     $('cloud-auth-start').disabled = state.cloudAuthBusy || !$('cloud-auth-accepted').checked || !cloudConfigAvailable() || state.cloudConfig?.locked_channels?.includes(channel);
     $('cloud-auth-code-form').hidden = channel !== 'fnos' || auth?.state !== 'awaiting_code';
     $('cloud-auth-code-submit').disabled = state.cloudAuthBusy || !$('cloud-auth-code').value.trim();
-    $('cloud-auth-check').hidden = auth?.state !== 'awaiting_browser';
-    $('cloud-auth-check').disabled = state.cloudAuthBusy;
+    $('cloud-auth-check').hidden = channel !== 'bdpan' || auth?.state !== 'awaiting_browser';
+    $('cloud-auth-check').disabled = state.cloudAuthBusy || channel !== 'bdpan' || auth?.state !== 'awaiting_browser' || Boolean(auth?.inflight);
     $('cloud-auth-cancel').hidden = !active;
     $('cloud-auth-cancel').disabled = state.cloudAuthBusy;
     showError('cloud-auth-error', state.cloudAuthError);
@@ -1615,6 +1615,11 @@
   function pollCloudAuth() {
     if (!cloudAuthActive()) return;
     return cloudAuthRequest(`/api/cloud/auth/${encodeURIComponent(state.cloudAuth.id)}`);
+  }
+  function checkCloudAuth() {
+    if (state.cloudAuthBusy || state.cloudAuthChannel !== 'bdpan' || state.cloudAuth?.channel !== 'bdpan'
+        || state.cloudAuth?.state !== 'awaiting_browser' || state.cloudAuth.inflight) return;
+    return cloudAuthRequest(`/api/cloud/auth/${encodeURIComponent(state.cloudAuth.id)}/check`, { method: 'POST', body: {} });
   }
   function submitCloudAuthCode(event) {
     event.preventDefault();
@@ -2459,7 +2464,7 @@
     $('fnos-mapping-button').addEventListener('click', () => changeCloudConfig({}, '/api/cloud/fnos/mapping'));
     $('cloud-auth-accepted').addEventListener('change', renderCloudAuth);
     $('cloud-auth-start').addEventListener('click', startCloudAuth);
-    $('cloud-auth-check').addEventListener('click', pollCloudAuth);
+    $('cloud-auth-check').addEventListener('click', checkCloudAuth);
     $('cloud-auth-cancel').addEventListener('click', cancelCloudAuth);
     $('cloud-auth-code').addEventListener('input', renderCloudAuth);
     $('cloud-auth-code-form').addEventListener('submit', submitCloudAuthCode);

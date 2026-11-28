@@ -2004,7 +2004,7 @@ def make_handler(app):
                     result = app.cloud.verify_mapping()
                 elif path == "/api/cloud/auth/start" and method == "POST":
                     result = app.cloud.start_auth(data)
-                elif (match := re.fullmatch(r"/api/cloud/auth/([a-zA-Z0-9_-]{16,128})(?:/(code|cancel))?", path)):
+                elif (match := re.fullmatch(r"/api/cloud/auth/([a-zA-Z0-9_-]{16,128})(?:/(code|cancel|check))?", path)):
                     action = match[2] or "status"
                     if method != ("GET" if action == "status" else "POST"):
                         raise StoreError("接口不存在", 404)
