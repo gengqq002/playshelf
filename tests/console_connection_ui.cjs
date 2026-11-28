@@ -24,7 +24,7 @@ const document={activeElement:null,title:'',getElementById:id=>{assert(ids.has(i
 
 // This test uses a synthetic DOM and mocked APIs only; no LAN or console access.
 let source=fs.readFileSync('web/app.js','utf8');
-source=source.replace('  boot();',`  globalThis.testApp={state,bindEvents,loadConsole,renderJobs,openConsoleConnection,resetConsoleConnection,renderConsoleConnection,consoleConnectionAction,connectionIsReady,lockApp,showPage,previewRetentionUpdate,executeConfirmation,setApi(fn){api=fn;}};`);
+source=source.replace('  boot();',`  globalThis.testApp={state,bindEvents,loadConsole,setStorageTab,renderJobs,openConsoleConnection,resetConsoleConnection,renderConsoleConnection,consoleConnectionAction,connectionIsReady,lockApp,showPage,previewRetentionUpdate,executeConfirmation,setApi(fn){api=fn;}};`);
 const timers=[];
 const context={crypto:require('node:crypto').webcrypto,document,window:{addEventListener(){}},location:{origin:'http://test.invalid',hash:'#console',pathname:'/',search:''},history:{replaceState(){}},sessionStorage:{setItem(){throw Error('Unexpected persistence');},getItem(){return null;},removeItem(){}},URL,URLSearchParams,AbortController,setTimeout:(fn,ms)=>{const t={fn,ms};timers.push(t);return t;},clearTimeout(){},console};
 context.globalThis=context;vm.runInNewContext(source,context);
@@ -117,6 +117,67 @@ const event={preventDefault(){}};
  app.state.jobs=[{...cleanupJob,cleanup_state:'pending',cleanup_at:'2000-01-01T00:00:00Z'}];app.renderJobs();assert.match(node('job-list').textContent,/等待清理 NAS 安装包/);
  app.state.jobs=[{...cleanupJob,cleanup_state:'cleaned',cleaned_at:'2026-11-28T00:00:00Z'}];app.renderJobs();assert.match(node('job-list').textContent,/NAS 安装包已清理/);
  app.state.jobs=[{...cleanupJob,cleanup_state:'pending',cleanup_error:'read failed'}];app.renderJobs();assert.match(node('job-list').textContent,/文件清理未完成：read failed/);
+
+ // The PS5 file browser loads volumes independently of directory listings.
+ session();app.state.page='storage';
+ const volumes=node('storage-ps5-volumes');
+ const folder={path:'/data',roots:['/data'],entries:[]};
+ const internal={path:'/data',storage:'internal',free_bytes:0,total_bytes:4*1024**3};
+ const m2={path:'/mnt/ext1',storage:'m2',free_bytes:1024**4,total_bytes:2*1024**4};
+ let delayedVolumes;
+ app.setApi(async path=>path==='/api/console/status' ? new Promise(resolve=>{delayedVolumes=resolve;}) : folder);
+ app.setStorageTab('ps5');await flush();
+ assert.equal(volumes.hidden,false);assert.match(volumes.textContent,/正在读取/);
+ assert.match(node('storage-summary').textContent,/已读取项目/);
+ delayedVolumes({volumes:[internal,m2]});await flush();
+ assert.match(volumes.textContent,/主机内部存储.*0 B.*总容量 4.0 GB/);
+ assert.match(volumes.textContent,/M\.2.*1.0 TB.*总容量 2.0 TB/);
+ assert.equal(volumes.querySelectorAll('progress')[1].value,50);
+ app.setApi(async path=>path==='/api/console/status' ? {volumes:[internal,{...m2,is_placeholder:true}]} : folder);
+ await node('storage-refresh-button').fire('click');await flush();
+ assert.match(volumes.textContent,/未报告 M\.2/);assert.equal(volumes.querySelectorAll('article').length,1);
+ app.setApi(async path=>{if(path==='/api/console/status')throw Error('console offline');return folder;});
+ await node('storage-refresh-button').fire('click');await flush();
+ assert.match(volumes.textContent,/无法读取 PS5 存储容量/);assert.match(node('storage-summary').textContent,/已读取项目/);
+ app.setApi(async path=>path==='/api/console/status' ? new Promise(resolve=>{delayedVolumes=resolve;}) : folder);
+ app.setStorageTab('ps5');app.setStorageTab('nas');delayedVolumes({volumes:[m2]});await flush();
+ assert.equal(volumes.hidden,true);assert.doesNotMatch(volumes.textContent,/1.0 TB/);
+
+ // Deleting one cache row must not include other checked entries.
+ session();app.state.page='storage';app.state.storageTab='nas';
+ let cacheItems=[
+   {name:'one.pkg',path:'one.pkg',can_delete:true,size:12},
+   {name:'two.pkg',path:'two.pkg',can_delete:true,size:14},
+   {name:'active',path:'active',is_dir:true,can_delete:false,blocked_reason:'正在下载'},
+ ];
+ let previewed=[],deleted=0;
+ app.setApi(async(path,options)=>{
+   if(path.startsWith('/api/cache?'))return {path:'',entries:cacheItems};
+   if(path==='/api/cache/preview'){
+     previewed=Array.from(options.body.paths);
+     return {confirmation_token:'example-token',entries:cacheItems.filter(e=>previewed.includes(e.path))};
+   }
+   if(path==='/api/cache/clean'){
+     assert.equal(options.body.confirmation_token,'example-token');deleted++;
+     cacheItems=cacheItems.filter(e=>!previewed.includes(e.path));return {ok:true,removed_bytes:12};
+   }
+   if(path==='/api/status')return {};
+   throw Error(path);
+ });
+ await node('storage-refresh-button').fire('click');await flush();
+ let rows=node('storage-file-list').querySelectorAll('.storage-file-row');
+ assert.equal(rows.length,3);assert.equal(rows[2].querySelector('.storage-row-delete'),null);
+ const other=rows[1].querySelector('input');other.checked=true;await other.fire('change');
+ rows=node('storage-file-list').querySelectorAll('.storage-file-row');
+ await rows[0].querySelector('.storage-row-delete').fire('click');
+ assert.deepEqual(previewed,['one.pkg']);assert.equal(deleted,0);assert.equal(node('confirm-dialog').open,true);
+ await app.executeConfirmation(event);assert.equal(deleted,0);
+ node('confirm-ack').checked=true;await app.executeConfirmation(event);
+ assert.equal(deleted,1);assert.doesNotMatch(node('storage-file-list').textContent,/one\.pkg/);
+ assert.match(node('storage-file-list').textContent,/two\.pkg/);
+ app.setApi(async()=>({path:'',entries:[],cleaned_directories:2}));
+ await node('storage-refresh-button').fire('click');await flush();
+ assert.match(node('storage-file-list').textContent,/已清理 2 个任务的缓存/);
 
  // A fresh deployment with no address can enter the wizard while probes fail.
  session();app.state.settings.ps5_addr='';app.state.status={console:{address:''}};app.state.consoleLoaded=false;

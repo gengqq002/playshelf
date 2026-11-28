@@ -235,6 +235,7 @@ class CacheManager:
             if not directory.is_dir():
                 raise CacheError("缓存目录不存在", 404)
             entries = []
+            cleaned_directories = 0
             for path in sorted(directory.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
                 if path.name.startswith("."):
                     continue
@@ -244,6 +245,9 @@ class CacheManager:
                 try:
                     self._guard(rel)
                     manifest = self._manifest(rel)
+                    if len(jobs) == 1 and self._only_cleanup_metadata(rel, jobs[0], manifest):
+                        cleaned_directories += 1
+                        continue
                     total = sum(x["size"] for x in manifest)
                     count = sum(not x["is_dir"] for x in manifest)
                 except (CacheError, OSError) as exc:
@@ -263,9 +267,32 @@ class CacheManager:
                         (("download_subdir", ""), ("auto_cleanup", True), ("retain_hours", 24))}
             return {"root": str(self.app.root), "path": relative,
                     "parent": posixpath.dirname(relative) if relative else None,
-                    "entries": entries, "usage": {"total_bytes": usage.total, "free_bytes": usage.free},
+                    "entries": entries, "cleaned_directories": cleaned_directories,
+                    "usage": {"total_bytes": usage.total, "free_bytes": usage.free},
                     "settings": {k: settings[k] for k in ("download_subdir", "auto_cleanup", "retain_hours")},
                     "notice": "仅管理 NAS 下载挂载目录；清理不影响 PS5 游戏或百度云端副本。"}
+
+    def _only_cleanup_metadata(self, relative, job, manifest):
+        """An installed job may retain its marker and an empty volumes directory."""
+        if job["phase"] != "completed" or not job.get("cleaned_at") or job.get("cleanup_error"):
+            return False
+        if relative != posixpath.join(job.get("download_subdir", ""), job["id"]):
+            return False
+        actual = {(item["path"], item["is_dir"]) for item in manifest}
+        expected = {(relative, True), (relative + "/.owner", False)}
+        if actual != expected and actual != expected | {(relative + "/volumes", True)}:
+            return False
+        marker = self.app.root / relative / ".owner"
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            with os.fdopen(os.open(marker, flags), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 or info.st_nlink != 1:
+                    return False
+                owner = job.get("owner")
+                return bool(owner) and stream.read(1025).strip() == owner.encode("utf-8")
+        except OSError:
+            return False
 
     def preview(self, data):
         paths = data.get("paths")

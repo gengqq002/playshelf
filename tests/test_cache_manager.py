@@ -54,6 +54,29 @@ class CacheTests(unittest.TestCase):
             self.app.cache.clean(p)
         self.assertTrue((folder / "demo.pkg").exists())
 
+    def test_cleaned_job_is_hidden_only_when_its_own_metadata_remains(self):
+        self.app.change_settings({"download_subdir": "games"})
+        jobid = self.job(mode="download_install")
+        job = self.app.db.get_job(jobid)
+        directory, final, _ = self.app.job_paths(job, create=True)
+        self.app.db.update(jobid, phase="completed", cleaned_at="2026-03-01T00:00:00Z")
+        marker = directory / ".owner"
+        self.assertEqual(self.app.cache.list("games")["entries"], [])
+        self.assertEqual(self.app.cache.list("")["entries"][0]["name"], "games")
+        (directory / "volumes").mkdir()
+        self.assertEqual(self.app.cache.list("games")["cleaned_directories"], 1)
+        self.assertTrue(marker.is_file())
+        for remaining in [final, directory / "volumes" / ".partial.rar", directory / "notes.txt"]:
+            with self.subTest(remaining=remaining.name):
+                remaining.write_bytes(b"")
+                self.assertEqual(self.app.cache.list("games")["entries"][0]["name"], jobid)
+                remaining.unlink()
+        marker.write_text("x" * len(job["owner"]))
+        self.assertEqual(self.app.cache.list("games")["entries"][0]["name"], jobid)
+        marker.write_text(job["owner"])
+        self.app.db.update(jobid, phase="failed")
+        self.assertEqual(self.app.cache.list("games")["entries"][0]["name"], jobid)
+
     def test_protected_roots_and_traversal(self):
         for value in ("", "/tmp", "../state", ".engine-staging", "x/../y", "x\\y", ".ps5-store-storage-id"):
             with self.subTest(value=value), self.assertRaises(CacheError):

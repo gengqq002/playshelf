@@ -65,8 +65,8 @@
     sourceHistory: new Map(), sourceHistoryOpen: new Set(), sourceHistoryLoading: new Set(), sourceHistoryErrors: new Map(), sourceCatalogDirty: false,
     remoteSearch: null, remotePage: 1, remoteSubmitting: false, remotePollBusy: false, remoteSearchSeq: 0, remoteSelectedSources: null, pendingImports: new Set(),
     storageTab: 'nas', storageData: null, storagePath: '', storageLoading: false, storageSelected: new Map(), storageLoaded: false,
-    storagePaths: { nas: '', ps5: '/data' }, storageSeq: 0, appDetailSeq: 0, appDetail: null,
-    confirmation: null, confirming: false, retentionPreviewBusy: false, retentionPreviewSeq: 0,
+    storagePaths: { nas: '', ps5: '/data' }, storageSeq: 0, storageVolumesSeq: 0, appDetailSeq: 0, appDetail: null,
+    confirmation: null, confirming: false, retentionPreviewBusy: false, retentionPreviewSeq: 0, storagePreviewBusy: false,
   };
   const busyContents = new WeakMap();
   const consoleCovers = { epoch: 0, cache: new Map(), targets: new Map(), queue: [], active: 0 };
@@ -1742,20 +1742,28 @@
     const firmware = firstValue(readiness, ['firmware', 'fw_version', 'system_version']) || firstValue(data, ['firmware', 'system_version']);
     if (firmware) facts.append(summaryStat('系统版本', firmware, 'device-fact'));
     facts.append(summaryStat('已识别条目', state.consoleLoaded ? state.installed.length : '—', 'device-fact'));
-    const volumes = Array.isArray(data.volumes) ? data.volumes : Array.isArray(data.volumes?.volumes) ? data.volumes.volumes : [];
-    const grid = $('console-volumes'); grid.replaceChildren();
-    if (!volumes.length) { const note = el('p', 'subtle', '暂未获取主机存储卷信息。'); grid.append(note); return; }
+    renderConsoleVolumes($('console-volumes'), data);
+  }
+  function renderConsoleVolumes(grid, data) {
+    const reported = Array.isArray(data.volumes) ? data.volumes : data.volumes?.volumes;
+    const volumes = Array.isArray(reported) ? reported.filter((v) => v && !v.is_placeholder) : [];
+    grid.replaceChildren();
+    if (!volumes.length) { grid.append(el('p', 'subtle', '暂未获取 PS5 存储容量。')); return; }
+    let hasM2 = false;
     volumes.forEach((volume) => {
       const path = String(firstValue(volume, ['mountpoint', 'mount', 'path', 'root']) || '');
-      const name = storageLabel(firstValue(volume, ['name', 'label', 'storage', 'medium']) || (path.startsWith('/mnt/ext1') ? 'M.2' : path || '主机存储'));
+      const storage = firstValue(volume, ['storage', 'medium']) || ({ '/data': 'internal', '/mnt/ext1': 'm2' })[path];
+      const name = storageLabel(storage || firstValue(volume, ['name', 'label']) || path);
+      if (storage === 'm2' || path === '/mnt/ext1') hasM2 = true;
       const free = firstValue(volume, ['free_bytes', 'available_bytes', 'free', 'available']);
       const total = firstValue(volume, ['total_bytes', 'size_bytes', 'total', 'size']);
       const card = el('article', 'volume-card'); const heading = el('div', 'volume-title'); heading.append(icon('storage'), el('span', '', name), el('span', '', '可用空间'));
-      const capacity = el('div', 'volume-size', bytes(free)); capacity.append(el('small', '', finite(total) !== null ? `/ ${bytes(total)}` : '总容量未知'));
+      const capacity = el('div', 'volume-size', bytes(free)); capacity.append(el('small', '', finite(total) > 0 ? `/ 总容量 ${bytes(total)}` : '总容量未知'));
       card.append(heading, capacity);
       if (finite(free) !== null && finite(total) > 0) { const progress = el('progress'); progress.max = 100; progress.value = Math.max(0, Math.min(100, (Number(total) - Number(free)) / Number(total) * 100)); progress.setAttribute('aria-label', `${name}已使用空间比例`); card.append(progress); }
       card.append(el('p', 'volume-path', path)); grid.append(card);
     });
+    if (!hasM2) grid.append(el('p', 'subtle', 'PS5 未报告 M.2 存储容量。'));
   }
   function originLabel(item) {
     const origin = String(item.origin || item.source || '').toLowerCase();
@@ -2237,12 +2245,26 @@
     state.storageTab = tab; state.storageLoaded = false; state.storageData = null; state.storageSelected.clear();
     document.querySelectorAll('[data-storage-tab]').forEach((b) => { const active = b.dataset.storageTab === tab; b.classList.toggle('selected', active); b.setAttribute('aria-pressed', String(active)); });
     $('nas-cache-options').hidden = tab !== 'nas'; $('ps5-file-options').hidden = tab !== 'ps5';
+    $('storage-ps5-volumes').hidden = tab !== 'ps5';
     $('storage-select-all').hidden = tab === 'ps5';
     loadStorage();
+  }
+  async function loadStorageVolumes() {
+    const seq = ++state.storageVolumesSeq, session = state.sessionSeq;
+    const grid = $('storage-ps5-volumes');
+    const current = () => seq === state.storageVolumesSeq && session === state.sessionSeq && state.storageTab === 'ps5' && state.authenticated;
+    grid.replaceChildren(el('p', 'subtle', '正在读取 PS5 存储容量…'));
+    try {
+      const data = await api('/api/console/status', { timeout: 40000 });
+      if (current()) renderConsoleVolumes(grid, data);
+    } catch (error) {
+      if (current()) grid.replaceChildren(el('p', 'subtle', `无法读取 PS5 存储容量：${errorText(error)}`));
+    }
   }
   async function loadStorage(path, append = false) {
     if (!state.authenticated) return;
     const tab = state.storageTab; const seq = ++state.storageSeq;
+    if (tab === 'ps5' && path === undefined && !append) loadStorageVolumes();
     const targetPath = path === undefined ? state.storagePaths[tab] : path;
     state.storageLoading = true; $('storage-refresh-button').disabled = true; $('storage-more-button').disabled = true;
     showError('storage-page-error', '');
@@ -2285,7 +2307,12 @@
     $('storage-item-count').textContent = `${entries.length} 项${hasMore ? ' · 后面还有文件' : ''}`;
     $('storage-load-more').hidden = !hasMore;
     const list = $('storage-file-list'); list.replaceChildren();
-    if (!entries.length) empty(list, '这个目录是空的', nas ? '新的下载任务会把文件保存在下载目录中。' : '可以选择其他主机目录继续浏览。', 'folder');
+    if (!entries.length) {
+      const cleaned = nas && data.cleaned_directories > 0;
+      empty(list, cleaned ? '没有待清理的缓存文件' : '这个目录是空的', cleaned
+        ? `已清理 ${data.cleaned_directories} 个任务的缓存，任务记录可在下载任务中查看。`
+        : nas ? '新的下载任务会把文件保存在下载目录中。' : '可以选择其他主机目录继续浏览。', 'folder');
+    }
     for (const entry of entries) {
       const isDir = directoryEntry(entry); const path = String(entry.path || ''); const row = el('div', 'storage-file-row'); row.classList.toggle('selected', state.storageSelected.has(path));
       const nameCell = el('div', 'storage-name-cell'); const checkbox = el('input'); checkbox.type = 'checkbox'; checkbox.checked = state.storageSelected.has(path); checkbox.disabled = entry.can_delete !== true; checkbox.setAttribute('aria-label', `选择清理 ${entry.name || path}`);
@@ -2300,7 +2327,13 @@
       if (detail) nameText.append(el('p', 'storage-entry-detail', detail)); nameCell.append(nameText);
       row.append(nameCell, el('span', 'storage-file-size', isDir && finite(entry.size) === null ? '目录' : bytes(entry.size)));
       const status = entry.can_delete === true ? (entry.phase ? PHASES[entry.phase] || entry.phase : isDir ? '可预览清理' : '可清理') : entry.blocked_reason || (isDir ? '保护目录，可进入浏览' : '受保护文件');
-      row.append(el('span', `storage-file-state${entry.can_delete === true ? '' : ' protected'}`, status)); list.append(row);
+      const statusCell = el('div', `storage-file-state${entry.can_delete === true ? '' : ' protected'}`, status);
+      if (nas && entry.can_delete === true) {
+        const remove = button('删除', 'danger storage-row-delete', () => previewStorageCleanup([entry], remove));
+        remove.setAttribute('aria-label', `删除 NAS 缓存：${entry.name || path}`);
+        statusCell.append(remove);
+      }
+      row.append(statusCell); list.append(row);
     }
     updateStorageSelection();
   }
@@ -2387,15 +2420,18 @@
     } catch (error) { if (current()) { if (error.httpStatus === 401) lockApp('访问密钥已失效，请重新输入。'); else toast(errorText(error), true); } }
     finally { if (state.sessionSeq === session && state.retentionPreviewSeq === request) { state.retentionPreviewBusy = false; setBusy(control, false); } }
   }
-  async function previewStorageCleanup() {
-    const entries = [...state.storageSelected.values()]; if (!entries.length || state.storageLoading) return;
-    const nas = state.storageTab === 'nas'; const b = $('storage-clean-button'); if (b.disabled) return; setBusy(b, true, '生成预览…');
+  async function previewStorageCleanup(entries = [...state.storageSelected.values()], b = $('storage-clean-button')) {
+    if (!entries.length || state.storageLoading || state.storagePreviewBusy || b.disabled) return;
+    const nas = state.storageTab === 'nas', seq = state.storageSeq, session = state.sessionSeq;
+    const current = () => state.authenticated && state.page === 'storage' && seq === state.storageSeq && session === state.sessionSeq;
+    state.storagePreviewBusy = true; setBusy(b, true, '生成预览…');
     try {
       const preview = await api(nas ? '/api/cache/preview' : '/api/console/preview', { method: 'POST', body: nas ? { paths: entries.map((entry) => entry.path) } : { action: 'delete', path: entries[0].path }, timeout: 60000 });
+      if (!current()) return;
       if (!preview.confirmation_token) throw new Error('未收到有效的清理确认令牌，不能继续操作。');
       openConfirmation({ title: nas ? '预览 NAS 缓存清理' : '预览 PS5 文件清理', intro: nas ? '以下文件将从 NAS 缓存中删除。已安装到 PS5 的游戏不受这次缓存清理影响。' : '以下对象将从 PS5 删除。主机目录只允许清理普通文件或空目录。', preview, submitLabel: nas ? '确认清理缓存' : '确认删除文件', execute: () => api(nas ? '/api/cache/clean' : '/api/console/execute', { method: 'POST', body: { confirmation_token: preview.confirmation_token }, timeout: 60000 }), onSuccess: async (result) => { toast(nas ? `缓存清理完成${result.removed_bytes !== undefined ? `，释放 ${bytes(result.removed_bytes)}` : ''}` : '文件清理已执行'); if (state.storageTab === (nas ? 'nas' : 'ps5')) await loadStorage(); loadStatus().catch(() => {}); } });
-    } catch (error) { toast(errorText(error), true); }
-    finally { setBusy(b, false); updateStorageSelection(); }
+    } catch (error) { if (current()) toast(errorText(error), true); }
+    finally { state.storagePreviewBusy = false; setBusy(b, false); updateStorageSelection(); }
   }
   async function executeConfirmation(event) {
     event.preventDefault(); const confirmation = state.confirmation;
@@ -2498,7 +2534,7 @@
       if (event.target.checked) (state.storageData?.entries || []).filter((entry) => entry.can_delete === true).forEach((entry) => state.storageSelected.set(String(entry.path), entry));
       renderStorage();
     });
-    $('storage-clean-button').addEventListener('click', previewStorageCleanup);
+    $('storage-clean-button').addEventListener('click', () => previewStorageCleanup());
     $('confirm-ack').addEventListener('change', () => { $('confirm-submit-button').disabled = state.confirming || !$('confirm-ack').checked; });
     $('confirm-form').addEventListener('submit', executeConfirmation);
     $('confirm-dialog').addEventListener('close', () => { state.confirmation = null; });
