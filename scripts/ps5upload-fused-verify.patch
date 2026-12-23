@@ -1,0 +1,468 @@
+--- a/engine/crates/ps5upload-fpkg/src/verify.rs
++++ b/engine/crates/ps5upload-fpkg/src/verify.rs
+@@ -1,5 +1,7 @@
+ //! Every integrity check we understand, as a named list.
+ 
++use crate::playshelf_scan::FullScan;
++use std::borrow::Cow;
+ use std::fmt;
+ use std::path::Path;
+ 
+@@ -7,9 +9,9 @@
+ use crate::crypto::sha3;
+ use crate::crypto::{derive_ekpfs, derive_xts_keys};
+ use crate::outer::{self, BlockKind};
+-use crate::xts::{Xts, SIGNED_SECTOR_FLAG};
+-use crate::{fih, flt, le32, si, PkgFile, Result};
+-use crate::{format_err, BLOCK};
++use crate::xts::{SIGNED_SECTOR_FLAG, Xts};
++use crate::{BLOCK, format_err};
++use crate::{PkgFile, Result, fih, flt, le32, si};
+ 
+ #[derive(Debug)]
+ pub struct Check {
+@@ -383,7 +385,7 @@
+     seed: Option<u64>,
+     progress: &mut dyn FnMut(u64, u64),
+ ) -> Result<Report> {
+-    verify_streaming_inner(path, passcode, seed, None, progress)
++    verify_streaming_inner(path, passcode, seed, None, progress, None)
+ }
+ 
+ /// [`verify_streaming`] that stops with a "cancelled" error once `cancel` is set (checked
+@@ -394,7 +396,7 @@
+     cancel: &std::sync::atomic::AtomicBool,
+     progress: &mut dyn FnMut(u64, u64),
+ ) -> Result<Report> {
+-    verify_streaming_inner(path, passcode, None, Some(cancel), progress)
++    verify_streaming_inner(path, passcode, None, Some(cancel), progress, None)
+ }
+ 
+ /// [`verify_streaming_sampled`] that also stops with a "cancelled" error once `cancel` is set
+@@ -406,7 +408,34 @@
+     cancel: Option<&std::sync::atomic::AtomicBool>,
+     progress: &mut dyn FnMut(u64, u64),
+ ) -> Result<Report> {
+-    verify_streaming_inner(path, passcode, seed, cancel, progress)
++    verify_streaming_inner(path, passcode, seed, cancel, progress, None)
++}
++
++/// Full verification with raw CRCs and whole-file transport hashes from one ordered scan.
++/// Metadata lookups are bounded separately; the package contents are swept once.
++pub struct FusedReport {
++    pub report: Report,
++    pub file_size: u64,
++    pub verified_bytes: u64,
++    pub md5: String,
++    pub sha256: String,
++}
++
++pub fn verify_streaming_fused(
++    path: &Path,
++    passcode: &str,
++    progress: &mut dyn FnMut(u64, u64),
++) -> Result<FusedReport> {
++    let mut scan = FullScan::default();
++    let report = verify_streaming_inner(path, passcode, None, None, progress, Some(&mut scan))?;
++    let (file_size, verified_bytes, md5, sha256) = scan.finish()?;
++    Ok(FusedReport {
++        report,
++        file_size,
++        verified_bytes,
++        md5,
++        sha256,
++    })
+ }
+ 
+ fn verify_streaming_inner(
+@@ -415,6 +444,7 @@
+     seed: Option<u64>,
+     cancel: Option<&std::sync::atomic::AtomicBool>,
+     progress: &mut dyn FnMut(u64, u64),
++    mut full_scan: Option<&mut FullScan>,
+ ) -> Result<Report> {
+     let cancelled = || cancel.is_some_and(crate::workshop::checkpoint);
+     if cancelled() {
+@@ -430,6 +460,19 @@
+         return format_err("outer image size is not a whole number of blocks");
+     }
+     let count = fih.pfs_size / BLOCK;
++    if let Some(scan) = full_scan.as_deref_mut() {
++        if seed.is_some()
++            || fih.pfs_offset < fih::HEADER_LEN as u64
++            || fih
++                .pfs_offset
++                .checked_add(fih.pfs_size)
++                .is_none_or(|end| end > file.len())
++        {
++            return format_err("full-file PFS scan range is invalid");
++        }
++        scan.initialize(&mut file, &cnt.content_id)?;
++        scan.read_until(&mut file, fih.pfs_offset, progress)?;
++    }
+     let digests = match cnt.image_digests() {
+         Some(d) if d.len() as u64 == count => d,
+         _ => {
+@@ -532,16 +575,33 @@
+         None => Box::new(0..count),
+         Some(v) => Box::new(v.into_iter().flat_map(span).chain(data..count)),
+     };
++    let mut raw_batch = Vec::new();
++    const READ_BLOCKS: u64 = 16;
+     for index in indices {
++        let raw = if full_scan.is_some() {
++            if index.is_multiple_of(READ_BLOCKS) {
++                let length = ((count - index).min(READ_BLOCKS) * BLOCK) as usize;
++                raw_batch = file.read_at(fih.pfs_offset + index * BLOCK, length)?;
++            }
++            let offset = (index % READ_BLOCKS * BLOCK) as usize;
++            Cow::Borrowed(&raw_batch[offset..offset + BLOCK as usize])
++        } else if index != sb_index {
++            Cow::Owned(file.read_at(fih.pfs_offset + index * BLOCK, BLOCK as usize)?)
++        } else {
++            Cow::Borrowed(&[][..])
++        };
++        if let Some(scan) = full_scan.as_deref_mut() {
++            scan.observe(fih.pfs_offset + index * BLOCK, &raw)?;
++            scan.pfs_bytes += BLOCK;
++        }
+         // The superblock is not encrypted; it was matched against the game digest above.
+         if index != sb_index {
+-            let raw = file.read_at(fih.pfs_offset + index * BLOCK, BLOCK as usize)?;
+             let mut matched = false;
+             match &xts {
+                 None => matched = sha3(&raw) == digests[index as usize],
+                 Some(xts) => {
+                     for sector in [index, SIGNED_SECTOR_FLAG | index] {
+-                        let mut pt = raw.clone();
++                        let mut pt = raw.to_vec();
+                         xts.decrypt(sector, &mut pt);
+                         if sha3(&pt) == digests[index as usize] {
+                             matched = true;
+@@ -559,14 +619,22 @@
+             if crate::workshop::checkpoint_opt(cancel) {
+                 return format_err("cancelled");
+             }
+-            progress(done * BLOCK, sweep * BLOCK);
++            if let Some(scan) = full_scan.as_deref() {
++                progress(scan.position, scan.total);
++            } else {
++                progress(done * BLOCK, sweep * BLOCK);
++            }
+         }
+     }
+     // Every 256 blocks above; a smaller package (or the last few blocks) is checked here.
+     if cancelled() {
+         return format_err("cancelled");
+     }
+-    progress(done * BLOCK, sweep * BLOCK);
++    if let Some(scan) = full_scan.as_deref() {
++        progress(scan.position, scan.total);
++    } else {
++        progress(done * BLOCK, sweep * BLOCK);
++    }
+     r.push(
+         if plaintext_mode {
+             "outer blocks match their imagedigs entry"
+@@ -617,23 +685,40 @@
+         );
+     }
+ 
+-    match si::read(&mut file)? {
+-        Some(s) => {
+-            let crc_name = format!("config/{}/playgo-chunk.crc", cnt.content_id);
+-            match s.members.iter().find(|m| m.name == crc_name) {
+-                Some(m) => {
+-                    let stored = file.read_at(m.offset, m.size as usize)?;
+-                    // Sampled with the sweep: the whole table would read the package again.
+-                    let ok = match seed {
+-                        None => stored == si::chunk_crc_table(&mut file, s.zip_start)?,
+-                        Some(seed) => si::chunk_crc_sampled(&mut file, s.zip_start, &stored, seed)?,
+-                    };
+-                    r.push("si playgo-chunk.crc", ok, format!("{} bytes", m.size));
++    if let Some(scan) = full_scan.as_deref_mut() {
++        scan.read_until(&mut file, scan.total, progress)?;
++        if let Some(crc) = &scan.crc {
++            r.push(
++                "si playgo-chunk.crc",
++                crc.ok(),
++                format!("{} bytes", crc.table_bytes()),
++            );
++        } else if scan.si_present {
++            r.push("si playgo-chunk.crc", false, "CRC table missing");
++        } else {
++            r.push("si zip present", false, "no trailing STORED ZIP");
++        }
++    } else {
++        match si::read(&mut file)? {
++            Some(s) => {
++                let crc_name = format!("config/{}/playgo-chunk.crc", cnt.content_id);
++                match s.members.iter().find(|m| m.name == crc_name) {
++                    Some(m) => {
++                        let stored = file.read_at(m.offset, m.size as usize)?;
++                        // Sampled with the sweep: the whole table would read the package again.
++                        let ok = match seed {
++                            None => stored == si::chunk_crc_table(&mut file, s.zip_start)?,
++                            Some(seed) => {
++                                si::chunk_crc_sampled(&mut file, s.zip_start, &stored, seed)?
++                            }
++                        };
++                        r.push("si playgo-chunk.crc", ok, format!("{} bytes", m.size));
++                    }
++                    None => r.push("si playgo-chunk.crc", false, format!("{crc_name} missing")),
+                 }
+-                None => r.push("si playgo-chunk.crc", false, format!("{crc_name} missing")),
+-            }
+-        }
+-        None => r.push("si zip present", false, "no trailing STORED ZIP"),
++            }
++            None => r.push("si zip present", false, "no trailing STORED ZIP"),
++        }
+     }
+     Ok(r)
+ }
+--- a/engine/crates/ps5upload-fpkg/src/lib.rs
++++ b/engine/crates/ps5upload-fpkg/src/lib.rs
+@@ -53,6 +53,7 @@
+ pub mod pfsimage;
+ pub mod pkg_source;
+ pub mod plan;
++mod playshelf_scan;
+ pub mod playgo;
+ pub mod protected;
+ pub mod ps4_merge;
+--- a/engine/crates/ps5upload-fpkg/Cargo.toml
++++ b/engine/crates/ps5upload-fpkg/Cargo.toml
+@@ -25,6 +25,7 @@
+ toml = "1"
+ hmac = "0.13"
+ sha2 = "0.11"
++md-5 = "0.11"
+ # Big-integer modular exponentiation for the debug license signature (pure Rust, every target).
+ num-bigint = "0.5"
+ ps5upload-pkg = { path = "../ps5upload-pkg" }
+--- a/engine/Cargo.lock
++++ b/engine/Cargo.lock
+@@ -2815,6 +2815,7 @@
+  "libc",
+  "libdeflater",
+  "lz4_flex",
++ "md-5",
+  "num-bigint 0.5.1",
+  "ps5upload-pkg",
+  "serde",
+--- /dev/null
++++ b/engine/crates/ps5upload-fpkg/src/playshelf_scan.rs
+@@ -0,0 +1,212 @@
++//! One ordered scan supplies transport hashes and the SI CRC table check.
++use md5::Md5;
++use sha2::{Digest, Sha256};
++
++use crate::{BLOCK, PkgFile, Result, crypto::crc32c, format_err, si};
++
++fn hex(bytes: &[u8]) -> String {
++    bytes.iter().map(|value| format!("{value:02x}")).collect()
++}
++
++#[derive(Default)]
++pub(crate) struct FullScan {
++    pub position: u64,
++    pub total: u64,
++    pub pfs_bytes: u64,
++    md5: Md5,
++    sha256: Sha256,
++    pub si_present: bool,
++    pub crc: Option<CrcCheck>,
++}
++
++pub(crate) struct CrcCheck {
++    end: u64,
++    stored: Vec<u8>,
++    partial: Vec<u8>,
++    checked: u64,
++    matches: bool,
++}
++
++impl CrcCheck {
++    fn new(end: u64, stored: Vec<u8>) -> Result<Self> {
++        let wanted = end.div_ceil(BLOCK).checked_mul(4);
++        if wanted != Some(stored.len() as u64) {
++            return format_err("SI CRC table length does not cover its prefix");
++        }
++        Ok(Self {
++            end,
++            stored,
++            partial: Vec::new(),
++            checked: 0,
++            matches: true,
++        })
++    }
++
++    fn compare(&mut self, bytes: &[u8]) {
++        let offset = self.checked as usize * 4;
++        self.matches &=
++            self.stored.get(offset..offset + 4) == Some(crc32c(bytes).to_le_bytes().as_slice());
++        self.checked += 1;
++    }
++
++    fn update(&mut self, position: u64, bytes: &[u8]) {
++        let amount = self.end.saturating_sub(position).min(bytes.len() as u64) as usize;
++        let mut input = &bytes[..amount];
++        while !input.is_empty() {
++            if self.partial.is_empty() && input.len() >= BLOCK as usize {
++                self.compare(&input[..BLOCK as usize]);
++                input = &input[BLOCK as usize..];
++            } else {
++                let take = (BLOCK as usize - self.partial.len()).min(input.len());
++                self.partial.extend_from_slice(&input[..take]);
++                input = &input[take..];
++                if self.partial.len() == BLOCK as usize {
++                    let block = std::mem::take(&mut self.partial);
++                    self.compare(&block);
++                }
++            }
++        }
++        if position + amount as u64 == self.end && !self.partial.is_empty() {
++            let block = std::mem::take(&mut self.partial);
++            self.compare(&block);
++        }
++    }
++
++    pub fn ok(&self) -> bool {
++        self.matches && self.checked == self.end.div_ceil(BLOCK) && self.partial.is_empty()
++    }
++
++    pub fn table_bytes(&self) -> usize {
++        self.stored.len()
++    }
++}
++
++impl FullScan {
++    pub fn initialize(&mut self, file: &mut PkgFile, content_id: &str) -> Result<()> {
++        self.total = file.len();
++        if let Some(si) = si::read(file)? {
++            self.si_present = true;
++            if si.zip_start > self.total {
++                return format_err("SI prefix extends past EOF");
++            }
++            let name = format!("config/{content_id}/playgo-chunk.crc");
++            if let Some(member) = si.members.iter().find(|member| member.name == name) {
++                let wanted = si.zip_start.div_ceil(BLOCK).checked_mul(4);
++                if wanted != Some(member.size) || member.size > usize::MAX as u64 {
++                    return format_err("SI CRC table length does not cover its prefix");
++                }
++                self.crc = Some(CrcCheck::new(
++                    si.zip_start,
++                    file.read_at(member.offset, member.size as usize)?,
++                )?);
++            }
++        }
++        Ok(())
++    }
++
++    pub fn observe(&mut self, offset: u64, bytes: &[u8]) -> Result<()> {
++        if offset != self.position
++            || offset
++                .checked_add(bytes.len() as u64)
++                .is_none_or(|end| end > self.total)
++        {
++            return format_err("full-file scan contains a gap, overlap or out-of-range read");
++        }
++        self.md5.update(bytes);
++        self.sha256.update(bytes);
++        if let Some(crc) = &mut self.crc {
++            crc.update(offset, bytes);
++        }
++        self.position += bytes.len() as u64;
++        Ok(())
++    }
++
++    pub fn read_until(
++        &mut self,
++        file: &mut PkgFile,
++        end: u64,
++        progress: &mut dyn FnMut(u64, u64),
++    ) -> Result<()> {
++        if end < self.position || end > self.total {
++            return format_err("full-file scan boundary is out of order");
++        }
++        while self.position < end {
++            let count = (end - self.position).min(1024 * 1024) as usize;
++            let data = file.read_at(self.position, count)?;
++            self.observe(self.position, &data)?;
++            progress(self.position, self.total);
++        }
++        Ok(())
++    }
++
++    pub fn finish(self) -> Result<(u64, u64, String, String)> {
++        if self.position != self.total {
++            return format_err("full-file hashes do not cover EOF");
++        }
++        Ok((
++            self.total,
++            self.pfs_bytes,
++            hex(&self.md5.finalize()),
++            hex(&self.sha256.finalize()),
++        ))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn crc_checks_misaligned_chunks_and_partial_final_block() {
++        let source: Vec<_> = (0..BLOCK * 3 + 713).map(|i| (i % 251) as u8).collect();
++        let end = source.len() as u64 - 99;
++        let expected: Vec<_> = source[..end as usize]
++            .chunks(BLOCK as usize)
++            .flat_map(|part| crc32c(part).to_le_bytes())
++            .collect();
++        for stride in [1, 1031, BLOCK as usize, 1024 * 1024] {
++            let mut scan = FullScan {
++                total: source.len() as u64,
++                crc: Some(CrcCheck::new(end, expected.clone()).unwrap()),
++                ..Default::default()
++            };
++            for chunk in source.chunks(stride) {
++                scan.observe(scan.position, chunk).unwrap();
++            }
++            assert!(scan.crc.as_ref().unwrap().ok());
++            let (bytes, _, md5, sha256) = scan.finish().unwrap();
++            assert_eq!(bytes, source.len() as u64);
++            assert_eq!(md5, hex(&Md5::digest(&source)));
++            assert_eq!(sha256, hex(&Sha256::digest(&source)));
++        }
++    }
++
++    #[test]
++    fn wrong_crc_and_wrong_coverage_fail() {
++        let source = vec![0xAA; BLOCK as usize + 3];
++        let mut table: Vec<_> = source
++            .chunks(BLOCK as usize)
++            .flat_map(|part| crc32c(part).to_le_bytes())
++            .collect();
++        table[0] ^= 1;
++        let mut scan = FullScan {
++            total: source.len() as u64,
++            crc: Some(CrcCheck::new(source.len() as u64, table).unwrap()),
++            ..Default::default()
++        };
++        assert!(scan.observe(1, &source[..1]).is_err());
++        scan.observe(0, &source[..3]).unwrap();
++        assert!(scan.observe(0, &source[..3]).is_err());
++        scan.observe(3, &source[3..]).unwrap();
++        assert!(!scan.crc.as_ref().unwrap().ok());
++        assert!(scan.observe(scan.position, &[0]).is_err());
++        assert!(
++            FullScan {
++                total: 1,
++                ..Default::default()
++            }
++            .finish()
++            .is_err()
++        );
++    }
++}

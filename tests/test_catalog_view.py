@@ -15,6 +15,57 @@ def row(identity="one", title="博德之门 3 Baldur’s Gate III", platform="PS
 
 
 class FormatTests(unittest.TestCase):
+    def test_legacy_manual_link_stays_unknown_with_explicit_origin(self):
+        item = {"id": "synthetic-manual", "title": "示例模拟游戏", "description": "手动添加",
+                "platform": "待识别", "share_url": "https://pan.baidu.com/s/1SyntheticManualLink",
+                "source_url": "https://example.org/custom-reference"}
+        before = copy.deepcopy(item)
+        result = build_catalog_view([item])
+        variant, game = result["items"][0], result["games"][0]
+        self.assertTrue(variant["is_manual_resource"])
+        self.assertTrue(game["is_manual_resource"])
+        self.assertTrue(game["variants"][0]["is_manual_resource"])
+        self.assertEqual((variant["format_status"], variant["package_formats"], game["platform"]),
+                         ("unknown", [], "待识别"))
+        self.assertEqual(item, before)
+        self.assertEqual(build_catalog_view([item]), result)
+
+    def test_collected_provenance_cannot_be_overridden_by_manual_flag(self):
+        for changes in ({"source_id": "configured-source", "source_name": "手动添加"},
+                        {"source_id": "", "source_name": "Example resource site"},
+                        {"source_id": "", "source_name": "", "source_kind": "dabings"}):
+            with self.subTest(changes=changes):
+                value = classify_variant(row(is_manual_resource=True, **changes))
+                self.assertFalse(value["is_manual_resource"])
+        self.assertTrue(classify_variant(row(source_id=None, source_name="", source_kind="manual"))["is_manual_resource"])
+
+    def test_manual_origin_survives_duplicate_share_merge_in_either_order(self):
+        manual = row("manual", label="", platform="待识别", source_id=None, source_name="",
+                     description="手动添加", title_id="")
+        collected = row("collected", label="FPKG 格式", platform="待识别", share_url=manual["share_url"])
+        for values in ([manual, collected], [collected, manual]):
+            with self.subTest(manual_first=values[0] is manual):
+                result = build_catalog_view(values)
+                self.assertEqual([item["is_manual_resource"] for item in result["items"]],
+                                 [item is manual for item in values])
+                game = result["games"][0]
+                self.assertEqual(game["variant_count"], 1)
+                self.assertTrue(game["is_manual_resource"])
+                self.assertTrue(game["variants"][0]["is_manual_resource"])
+                self.assertEqual(game["variants"][0]["package_formats"], ["FPKG"])
+                self.assertEqual(len(game["variants"][0]["sources"]), 2)
+
+    def test_manual_unknown_and_supported_site_links_remain_separate_variants(self):
+        manual = row("manual", label="", source_id=None, source_name="", description="手动添加")
+        collected = row("collected", label="PKG 格式")
+        game = build_catalog_view([manual, collected])["games"][0]
+        self.assertTrue(game["is_manual_resource"])
+        self.assertEqual(game["variant_count"], 2)
+        variants = {item["id"]: item for item in game["variants"]}
+        self.assertTrue(variants["manual"]["is_manual_resource"])
+        self.assertEqual(variants["manual"]["format_status"], "unknown")
+        self.assertFalse(variants["collected"]["is_manual_resource"])
+
     def test_pkg_and_fpkg_are_distinct_and_not_substring_matches(self):
         self.assertEqual(classify_variant(row(label="PKG 格式"))["package_formats"], ["PKG"])
         self.assertEqual(classify_variant(row(label="fpkg格式"))["package_formats"], ["FPKG"])

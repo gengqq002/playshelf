@@ -28,11 +28,12 @@ def tar_bytes(entries):
 
 class ReleasePatternTests(unittest.TestCase):
     def test_source_allowlist_excludes_private_outputs_and_unknown_root_python(self):
-        for path in ("server.py", ".env.example", "docs/FNOS.md", "scripts/audit_release.py",
+        for path in ("server.py", "package_integrity.py", ".env.example", "docs/FNOS.md", "scripts/audit_release.py",
+                     "scripts/playshelf_verify_fih.rs", "scripts/ps5upload-fused-verify.patch",
                      "tests/test_release_audit.py", ".github/workflows/check.yml", "web/app.js"):
             self.assertTrue(audit.allowed_source(path), path)
         for path in ("state/store.sqlite3", "test-results/report.json", ".env", "credentials.py",
-                     "web/covers/game.jpg", "build/tool", "../README.md", "C:/Users/name/.env", "web/assets/icon.png"):
+                     "web/covers/game.jpg", "build/tool", "scripts/local.rs", "../README.md", "C:/Users/name/.env", "web/assets/icon.png"):
             self.assertFalse(audit.allowed_source(path), path)
 
     def test_reports_only_location_and_type_never_matched_secret(self):

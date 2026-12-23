@@ -190,7 +190,7 @@ class TransferPrecheckTests(unittest.TestCase):
     def test_unknown_submission_recovers_by_reading_existing_cloud_file(self):
         job_id = self.new()
         job = self.app.db.get_job(job_id)
-        destination = job["cloud_dir"] + "/vol-1"
+        destination = job["cloud_dir"]
         self.baidu.transfer(SHARE, "", "101", destination, None)
         self.app.archives._save_volume(job_id, 0, cloud_attempted=True, cloud_submission_state="unknown")
         pending = {"state": "running", "attempt": 1, "max_attempts": 3, "next_retry_at": None,

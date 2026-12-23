@@ -2,6 +2,14 @@
 **
 !Dockerfile
 !server.py
+!package_integrity.py
+!install_plans.py
+!component_installer.py
+!package_bundles.py
+!scripts/
+scripts/**
+!scripts/playshelf_verify_fih.rs
+!scripts/ps5upload-fused-verify.patch
 !run.py
 !cache_manager.py
 !resource_sources.py
@@ -12,11 +20,13 @@
 !console_connection.py
 !cloud_accounts.py
 !cloud_control.py
+!cloud_library.py
 !cloud_settings.py
 !cloud_authorization.py
 !fnos_download.py
 !fnos_store.py
 !site_2468c_adapter.py
+!site_dabings_adapter.py
 !source_discovery.py
 !resource_search.py
 !archive_support.py
@@ -32,6 +42,7 @@
 !web/index.html
 !web/styles.css
 !build/
+build/**
 !build/ps5upload-engine
 !build/bdpan-installer-linux-amd64
 !build/fnos-cli/

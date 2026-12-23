@@ -1,12 +1,12 @@
-name: Publish clean Docker image
+name: Publish GHCR mirror
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version tag (for example 0.2.0)
+        description: Version tag (for example 0.3.0)
         required: true
-        default: '0.2.0'
+        default: '0.3.0'
 
 permissions:
   contents: read
@@ -32,6 +32,11 @@ jobs:
           node --check web/app.js
           node tests/cloud_accounts_ui.cjs
           node tests/console_connection_ui.cjs
+          node tests/job_verification_ui.cjs
+          node tests/dabings_source_ui.cjs
+          node tests/component_plan_ui.cjs
+          node tests/catalog_search_ui.cjs
+          node tests/reuse_base_ui.cjs
       - name: Prepare clean build inputs and deployment bundle
         run: |
           python3 scripts/prepare_build.py

@@ -43,9 +43,13 @@ from source_discovery import DiscoveryError
 from console_manager import ConsoleManager, ConsoleError
 from console_connection import ConsoleConnection, ConsoleConnectionError
 from archive_jobs import ArchiveJobs
+from install_plans import InstallPlans
+from package_bundles import PackageBundles
+from component_installer import ComponentInstaller, package_role
 from archive_support import ArchiveError, ArchiveCancelled
 from catalog_view import build_catalog_view
 from cloud_accounts import CloudAccounts, inspect_whoami
+from cloud_library import CloudLibrary, CloudLibraryError
 from fnos_store import FnosStore
 from fnos_download import FnosError, FnosCancelled
 from cloud_control import CloudControl
@@ -54,12 +58,13 @@ from cloud_authorization import CloudAuthorizationError
 
 
 RUNNING = {"validating", "transferring_cloud", "downloading", "verifying", "waiting_console", "installing", "inspecting_archive", "extracting", "cancelling"}
-TERMINAL = {"completed", "failed", "cancelled", "interrupted", "ready_to_install"}
+TERMINAL = {"completed", "skipped", "failed", "cancelled", "interrupted", "ready_to_install"}
 PUBLIC_JOB_FIELDS = (
     "id", "title", "filename", "phase", "percent", "download", "transfer",
     "installation", "error", "created_at", "updated_at", "mode", "retain_hours",
     "cleanup_at", "cleaned_at", "cleanup_error",
-    "archive", "extraction", "retry", "verification", "download_backend",
+    "archive", "extraction", "retry", "verification", "verification_method", "download_backend", "cloud_filing", "source_kind",
+    "download_skipped", "skipped_reason",
 )
 
 
@@ -349,6 +354,17 @@ def baidu_md5_encoding(value):
     return "unavailable"
 
 
+def stored_md5_kind(item):
+    """Older 32-hex checksums stay strict unless the original encoded value proves otherwise."""
+    md5 = item.get("md5") or ""
+    if item.get("md5_encoding") == "baidu_obfuscated":
+        raw = item.get("md5_raw")
+        if baidu_md5_encoding(raw) == "baidu_obfuscated" and normalize_baidu_md5(raw) == md5:
+            return "baidu_obfuscated"
+        return "unavailable"
+    return "hex" if isinstance(md5, str) and re.fullmatch(r"[0-9a-f]{32}", md5) else "unavailable"
+
+
 def normalize_item(raw):
     name = raw.get("server_filename", raw.get("filename", raw.get("name", "")))
     path = raw.get("path", "")
@@ -508,8 +524,13 @@ class BaiduClient:
             args += ["-p", password]
         return unwrap(self.call(args, timeout=300, cancel=cancel))
 
-    def cloud_files(self, path):
-        return [normalize_item(x) for x in list_items(self.call(["ls", path])) if isinstance(x, dict)]
+    def cloud_files(self, path, *, start=None, limit=None):
+        args = ["ls", path]
+        if start is not None:
+            args.extend(["--start", str(integer(start, "网盘分页起始位置"))])
+        if limit is not None:
+            args.extend(["--limit", str(integer(limit, "网盘分页数量", 1, 1000))])
+        return [normalize_item(x) for x in list_items(self.call(args)) if isinstance(x, dict)]
 
     def download(self, remote, local, cancel, progress):
         return self.call(["download", remote, str(local)], timeout=7 * 86400, cancel=cancel, progress=progress)
@@ -583,7 +604,8 @@ class EngineClient:
         return self.request("/api/pkg/install", {
             "ps5_addr": address, "source": {"host_file": str(path)},
             "content_id": package["content_id"], "title_id": package["title_id"],
-            "category": package["category"], "package_app_ver": package.get("app_ver", ""),
+            "category": {"update": "gp", "dlc": "ac"}.get(package_role(package), package["category"]),
+            "package_app_ver": package.get("app_ver", ""),
             "options": {"delete_source_copy_after": False, "console_path_fallback": False,
                         "allow_destructive_reinstall": False}}, timeout=60)
 
@@ -711,6 +733,7 @@ class StoreApp:
         self.job_creation_lock = threading.Lock()
         self.cloud = CloudControl(self)
         self.cloud.rebuild_fnos()
+        self.cloud_library = CloudLibrary(self, sys.modules[__name__])
         self.active_jobs = set()
         # Never persist hash proofs or share them across worker attempts. On
         # Windows st_ctime is creation time, so keep the conservative full read.
@@ -730,6 +753,9 @@ class StoreApp:
         self.connection = ConsoleConnection(self, valid_console_address, safe_error)
         self.cache = CacheManager(self)
         self.archives = ArchiveJobs(self, sys.modules[__name__])
+        self.bundles = PackageBundles(self, sys.modules[__name__])
+        self.plans = InstallPlans(self, sys.modules[__name__])
+        self.components = ComponentInstaller(self, sys.modules[__name__])
         self.sources = ResourceSources(self.config.data_dir / "resources", catalog_upsert=self.upsert_resource)
         if not self.db.setting("default_sources_initialized", False):
             if not self.sources.list_sources():
@@ -915,6 +941,8 @@ class StoreApp:
 
     def upsert_resource(self, item):
         """Update one source record without discarding other sources' evidence."""
+        if item.get("source_kind") == "dabings":
+            return self._upsert_dabings_resource(item)
         link = resource_link(item.get("share_url"), password=item.get("share_pwd", ""), allow_direct=item.get("provider") == "direct")
         if not link:
             raise StoreError("资源站返回的资源入口无效")
@@ -961,6 +989,44 @@ class StoreApp:
                 self.db.conn.execute("UPDATE catalog SET body=? WHERE id=?",
                                      (json.dumps(manual, ensure_ascii=False), manual["id"]))
             self.db.conn.execute("INSERT OR REPLACE INTO catalog VALUES (?,?)", (item["id"], json.dumps(item, ensure_ascii=False)))
+
+    def _upsert_dabings_resource(self, item):
+        """Keep one stable variant before and after its user-requested unlock."""
+        if not (item.get("source_id") and item.get("source_remote_id") and item.get("id")):
+            raise StoreError("资源站游戏标识无效")
+        item = dict(item)
+        unresolved = item.get("source_resolve_required") is True
+        if unresolved:
+            if item.get("share_url") or item.get("provider") != "source":
+                raise StoreError("待获取的资源站入口无效")
+        else:
+            link = resource_link(item.get("share_url"), password=item.get("share_pwd", ""))
+            if not link:
+                raise StoreError("资源站返回的资源链接无效")
+            item.update(link)
+        with self.db.lock, self.db.conn:
+            records = self.db.items("catalog")
+            same = [x for x in records if x.get("source_id") == item["source_id"]
+                    and x.get("source_remote_id") == item["source_remote_id"]]
+            previous = next((x for x in same if x["id"] == item["id"]), None)
+            if previous and unresolved and not previous.get("source_resolve_required"):
+                # A metadata refresh must never invalidate an already unlocked link.
+                for field in ("provider", "share_url", "share_pwd", "source_resolve_required"):
+                    item[field] = previous.get(field)
+            if previous and not item.get("cover"):
+                item["cover"] = previous.get("cover", "")
+            if not previous and any(x["id"] == item["id"] for x in records):
+                raise StoreError("资源站条目标识与已有记录冲突", 409)
+            self.db.conn.execute("INSERT OR REPLACE INTO catalog VALUES (?,?)",
+                                 (item["id"], json.dumps(item, ensure_ascii=False)))
+
+    def resolve_resource(self, item_id):
+        item = next((x for x in self.db.items("catalog") if x["id"] == item_id), None)
+        if not item or item.get("source_kind") != "dabings":
+            raise StoreError("待获取的资源站资源不存在", 404)
+        if not item.get("source_resolve_required"):
+            return {"items": [item]}
+        return self.sources.resolve_source_item(item["source_id"], item["source_remote_id"], allow_unlock=True)
 
     def console_mutation(self, operation, data):
         with self.control_lock:
@@ -1009,6 +1075,8 @@ class StoreApp:
 
     def public_job(self, job):
         value = {key: job.get(key) for key in PUBLIC_JOB_FIELDS}
+        value.update(self.plans.public_job_fields(job))
+        value.update(package_bundle=self.bundles.public(job), bundle_current=job.get("bundle_current"))
         value["cleanup_state"] = ("cleaned" if job.get("cleaned_at") else
             "checking" if job["id"] in self.cleanup_jobs else
             "pending" if job.get("phase") == "completed" and job.get("installation_verified") is True
@@ -1020,16 +1088,27 @@ class StoreApp:
                                and not job.get("engine_job") and not job.get("install_attempted"))
         value["can_recheck"] = (job["phase"] in {"failed", "interrupted"} and bool(job.get("engine_job"))
                                 and job.get("install_attempted") is True and not job.get("cleaned_at"))
+        value["can_use_installed_base"] = (bool(job.get("plan_id")) and job.get("component_role") == "base"
+            and job.get("mode") == "download_install" and job["phase"] in {"queued", "cancelled", "failed", "interrupted", "ready_to_install"}
+            and not job.get("engine_job") and not job.get("install_attempted")
+            and job["id"] not in self.active_jobs and job["id"] not in self.cleanup_jobs)
         return value
 
-    def create_job(self, data):
+    def create_job(self, data, *, library=False):
         with self.job_creation_lock:
-            self.cloud.job_guard()
-            return self._create_job(data)
+            if library:
+                if data.get("channel") not in ("bdpan", "fnos"):
+                    raise StoreError("请选择已授权的网盘下载通道")
+                if self.cloud.busy(data["channel"]):
+                    raise StoreError("网盘正在授权，请稍后再创建任务", 409)
+            else:
+                self.cloud.job_guard()
+            return self._create_job(data, library=library)
 
-    def _create_job(self, data):
+    def _create_job(self, data, *, library=False, persist=True):
         self.check_storage()
-        url, password = normalize_share(data.get("share_url"), data.get("share_pwd", ""))
+        channel = data["channel"] if library else self.db.setting("download_backend", "bdpan")
+        url, password = ("", "") if library else normalize_share(data.get("share_url"), data.get("share_pwd", ""))
         mode = data.get("mode", "download_install")
         if mode not in {"download", "download_install"}:
             raise StoreError("任务模式无效")
@@ -1037,13 +1116,13 @@ class StoreApp:
         is_archive = data.get("archive", False)
         if not isinstance(is_archive, bool):
             raise StoreError("压缩包选择标记无效")
-        archive_password = self.archives.password(data.get("archive_password", "")) if is_archive else ""
+        archive_password = self.archives.password(data.get("archive_password", "")) if is_archive or library else ""
         request_id = data.get("request_id")
         request_fingerprint = None
         if "request_id" in data:
             if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", request_id):
                 raise StoreError("request_id 须为 16 至 128 位字母、数字、连字符或下划线")
-            file = data.get("file")
+            file = data if library else data.get("file")
             if not isinstance(file, dict):
                 raise StoreError("请选择安装包或完整压缩包")
             # Hash only effective client inputs. Config defaults are represented
@@ -1054,6 +1133,8 @@ class StoreApp:
                        "retain_hours": data.get("retain_hours", "default"),
                        "file": {key: file.get(key) for key in ("name", "path", "size")}}
             request["file"]["fs_id"] = str(file.get("fs_id", ""))
+            if library:
+                request["library_channel"] = channel
             request_fingerprint = hashlib.sha256(json.dumps(request, ensure_ascii=False, sort_keys=True,
                                                           separators=(",", ":")).encode("utf-8")).hexdigest()
             for old in self.db.items("jobs"):
@@ -1061,19 +1142,25 @@ class StoreApp:
                     if not hmac.compare_digest(old.get("request_fingerprint", ""), request_fingerprint):
                         raise StoreError("这个 request_id 已用于不同的任务参数，请为新的选择创建新标识", 409)
                     return self.public_job(old)
-        group = self.archives.validate(url, password, data.get("file")) if is_archive else None
-        selected = (next(m for m in group["members"] if m["name"] == group["entry_name"]) if group
-                    else self.validate_selected(url, password, data.get("file")))
+        if library:
+            selected, group = self.cloud_library.resolve(channel, data.get("path"), data.get("fs_id"))
+            if group:
+                self._check_filed_archive(channel, selected, group)
+        else:
+            group = self.archives.validate(url, password, data.get("file")) if is_archive else None
+            selected = (next(m for m in group["members"] if m["name"] == group["entry_name"]) if group
+                        else self.validate_selected(url, password, data.get("file")))
         title = data.get("title") or selected["name"]
         if not isinstance(title, str) or len(title) > 200:
             raise StoreError("任务名称过长")
         with self.control_lock:
             for old in self.db.items("jobs"):
-                if old["share_url"] == url and old.get("archive_source", old["file"])["fs_id"] == selected["fs_id"] and old["phase"] not in TERMINAL:
+                if (old["share_url"] == url and (not library or old.get("download_backend") == channel)
+                        and old.get("archive_source", old["file"])["fs_id"] == selected["fs_id"] and old["phase"] not in TERMINAL):
                     raise StoreError("这个文件已有未结束的任务", 409)
             job_id = uuid.uuid4().hex
             job = {"id": job_id, "owner": secrets.token_hex(24), "title": title, "filename": selected["name"],
-                   "download_backend": self.db.setting("download_backend", "bdpan"),
+                   "download_backend": channel,
                    "cloud_revisions": self.cloud.revisions(),
                    "download_subdir": self.db.setting("download_subdir", ""),
                    "phase": "queued", "percent": None, "mode": mode, "retain_hours": retain,
@@ -1082,16 +1169,46 @@ class StoreApp:
                    "transfer": {"bytes": 0, "total_bytes": selected["size"], "percent": None},
                    "installation": {"state": "not_started", "verdict": None, "path": None},
                    "error": None, "created_at": timestamp(), "updated_at": timestamp(),
-                   "cloud_dir": f"/apps/bdpan/ps5-store/{job_id}", "cloud_attempted": False,
+                   "cloud_dir": "/apps/bdpan" + self._game_cloud_dir(title, job_id), "cloud_attempted": False,
                    "cloud_verified": False, "download_verified": False,
                    "cleanup_at": None, "cleaned_at": None, "cleanup_error": None}
             if group:
                 self.archives.initialize(job, group, archive_password)
+            if library:
+                job["source_kind"] = "cloud_library"
+            else:
+                job["cloud_layout"] = "game"
             if request_id is not None:
                 job.update(request_id=request_id, request_fingerprint=request_fingerprint)
-            self.db.save_job(job)
-        self.wake.set()
-        return self.public_job(job)
+            if persist:
+                self.db.save_job(job)
+        if persist:
+            self.wake.set()
+            return self.public_job(job)
+        return job
+
+    @staticmethod
+    def _game_cloud_dir(title, job_id):
+        folder = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", title).strip(" .")
+        folder = "".join(c for c in folder if unicodedata.category(c) not in {"Cc", "Cf"})
+        folder = folder.encode("utf-8")[:160].decode("utf-8", "ignore").strip(" .") or "游戏"
+        return f"/PS5/{folder}-{job_id[:8]}"
+
+    def _check_filed_archive(self, channel, selected, group):
+        # Consecutive filenames alone cannot reveal missing trailing volumes.
+        # For directories filled by this store the original manifest is known.
+        folder = posixpath.dirname(selected["path"])
+        for source in self.db.items("jobs"):
+            if (source.get("source_kind") == "cloud_library" or not source.get("archive_files")
+                    or source.get("download_backend", "bdpan") != channel):
+                continue
+            target = (self._game_cloud_dir(source["title"], source["id"]) if channel == "fnos"
+                      else source.get("cloud_dir"))
+            if folder == target and selected["name"] == source["archive_source"]["name"]:
+                expected = {(v["name"], v["size"]) for v in source["archive_files"]}
+                actual = {(v["name"], v["size"]) for v in group["members"]}
+                if actual != expected:
+                    raise StoreError(f"这个游戏目录已归集 {len(actual & expected)} / {len(expected)} 卷，请等分卷齐全后再下载", 409)
 
     def action(self, job_id, action, data=None):
         # Cancellation must not wait for a different request's slow share
@@ -1133,11 +1250,16 @@ class StoreApp:
                 changes = {"phase": "queued", "error": None, "cancel_requested": False}
                 if action == "retry":
                     changes.update(retry=None, baidu_retry_state={})
+                    if (job.get("verification") or {}).get("state") in {"failed", "interrupted", "cancelled"}:
+                        changes["verification"] = None
                 if data is not None and "archive_password" in data:
                     if not job.get("archive"):
                         raise StoreError("这个任务不是压缩包任务")
                     changes["archive_password"] = self.archives.password(data["archive_password"])
                 if action == "install":
+                    if job.get("plan_id") and job.get("component_role") == "unknown":
+                        raise StoreError("请重新创建安装计划并确认本体、补丁或 DLC 类型", 409)
+                    self.bundles.prepare_install(job_id)
                     changes["mode"] = "download_install"
                 job = self.db.update(job_id, **changes)
                 self.wake.set()
@@ -1295,7 +1417,7 @@ class StoreApp:
 
     def _worker(self):
         while not self.stop_event.is_set():
-            queued = [j for j in self.db.items("jobs") if j["phase"] == "queued"]
+            queued = [j for j in self.db.items("jobs") if j["phase"] == "queued" and self.plans.eligibility(j)[0]]
             if queued:
                 if self.stop_event.is_set():
                     break
@@ -1314,34 +1436,44 @@ class StoreApp:
 
     def run_job(self, job_id):
         with self.control_lock:
-            if self.stop_event.is_set() or job_id in self.cleanup_jobs:
+            if self.db.get_job(job_id)["phase"] == "skipped":
+                return
+            if (self.stop_event.is_set() or job_id in self.cleanup_jobs or job_id in self.active_jobs
+                    or not self.plans.eligibility(self.db.get_job(job_id))[0]):
                 return
             self.active_jobs.add(job_id)
         self._hash_runs.job_id, self._hash_runs.proofs = job_id, {}
+        self._hash_runs.archive_manifest = None
         try:
             self._phase(job_id, "validating", error=None)
             job = self.db.get_job(job_id)
             self.cloud.job_guard(job)
-            if job.get("engine_job"):
-                self._recheck_install(job_id)
-                return
-            if job.get("archive"):
-                final = self.archives.run(job_id)
-                if final is None:
-                    return
-            else:
-                if not job.get("download_verified"):
-                    self.validate_selected(job["share_url"], job["share_pwd"], job["file"], job_id=job_id)
-                _, final, temporary = self.job_paths(job, create=True)
-                if not self._reuse_download(job, final, verify_content=job["mode"] == "download"):
-                    self._obtain_cloud_file(job_id)
-                    self._download_file(job_id, final, temporary)
-            job = self.db.get_job(job_id)
-            self._checkpoint(job_id)
-            if job["mode"] == "download":
-                self._phase(job_id, "ready_to_install", percent=100)
-                return
-            self._install(job_id, final)
+            while True:
+                job = self.db.get_job(job_id)
+                if job.get("engine_job"):
+                    self._recheck_install(job_id)
+                else:
+                    if job.get("archive"):
+                        final = self.archives.run(job_id)
+                        if final is None:
+                            return
+                    else:
+                        if (not job.get("download_verified") and job.get("source_kind") != "cloud_library"
+                                and job.get("download_backend") != "fnos"):
+                            self.validate_selected(job["share_url"], job["share_pwd"], job["file"], job_id=job_id)
+                        _, final, temporary = self.job_paths(job, create=True)
+                        if not self._reuse_download(job, final, verify_content=job["mode"] == "download"):
+                            self._download_file(job_id, final, temporary)
+                    job = self.db.get_job(job_id)
+                    self._checkpoint(job_id)
+                    if job["mode"] == "download":
+                        self.bundles.downloaded(job_id)
+                    else:
+                        self._install(job_id, final)
+                if not self.bundles.advance(job_id):
+                    if job["mode"] == "download":
+                        self._phase(job_id, "ready_to_install", percent=100)
+                    break
         except (Cancelled, ArchiveCancelled):
             self.db.update(job_id, **self._cancel_result(job_id))
         except Exception as exc:
@@ -1354,13 +1486,15 @@ class StoreApp:
             print(f"job {job_id}: {type(exc).__name__}: {safe_error(exc)}", flush=True)
         finally:
             self._hash_runs.job_id, self._hash_runs.proofs = None, {}
+            self._hash_runs.archive_manifest = None
             with self.control_lock:
                 self.active_jobs.discard(job_id)
             self.cleanup_wake.set()
-            # Keep immediate retention deterministic for direct run_job callers;
-            # the cleanup thread handles all other deadlines independently.
+            # A running cleanup worker owns retention without holding up the
+            # download queue. Direct run_job callers still finish due cleanup.
             completed = self.db.get_job(job_id)
-            if completed.get("phase") == "completed" and completed.get("retain_hours") == 0:
+            if (completed.get("phase") == "completed" and completed.get("retain_hours") == 0
+                    and (not self.cleanup_worker or not self.cleanup_worker.is_alive())):
                 self.cleanup_once()
 
     def _cancel_result(self, job_id):
@@ -1493,7 +1627,23 @@ class StoreApp:
             raise StoreError("本地文件与任务校验记录不符，不会覆盖", 409)
         return True
 
+    @staticmethod
+    def _uses_fnos_share(job, operation):
+        if job.get("download_backend") != "fnos" or job.get("source_kind") == "cloud_library":
+            return False
+        state = (job.get("fnos_downloads") or {}).get(operation)
+        return state is None or state.get("source_kind") == "share"
+
     def _obtain_cloud_file(self, job_id):
+        job = self.db.get_job(job_id)
+        if job.get("source_kind") == "cloud_library":
+            return job["file"]
+        if self._uses_fnos_share(job, "single"):
+            return job["file"]
+        if job.get("download_backend") == "fnos":
+            if not job.get("cloud_file"):
+                raise StoreError("旧飞牛任务缺少原云端文件记录，无法恢复", 409)
+            return job["cloud_file"]
         job = self._phase(job_id, "transferring_cloud")
         cancel = self.cancel_events[job_id]
         if not job.get("cloud_attempted"):
@@ -1520,7 +1670,7 @@ class StoreApp:
                     if job["file"].get("md5") and md5 != job["file"]["md5"]:
                         raise StoreError("转存文件 MD5 与分享不符", 409)
                     self.db.update(job_id, cloud_verified=True, cloud_file=item)
-                    return
+                    return item
             except StoreError:
                 raise
             if time.monotonic() >= deadline:
@@ -1529,6 +1679,7 @@ class StoreApp:
 
     def _download_file(self, job_id, final, temporary):
         job = self.db.get_job(job_id)
+        source = self._obtain_cloud_file(job_id)
         self.job_paths(job)
         if final.exists():
             raise StoreError("目标文件已经存在，不会覆盖", 409)
@@ -1537,8 +1688,16 @@ class StoreApp:
             if not job.get("temporary_owned") or not temporary.is_file() or temporary.stat().st_nlink != 1:
                 raise StoreError("存在未知临时文件，不会覆盖", 409)
             temporary.unlink()
-        free = shutil.disk_usage(self.root).free
-        if free < job["file"]["size"] + 64 * 1024 * 1024:
+        size_needed = job["file"]["size"]
+        receipt = (job.get("fnos_downloads") or {}).get("single") or {}
+        if (job.get("download_backend") == "fnos" and receipt.get("phase") == "handed_off"
+                and receipt.get("temporary") == str(temporary) and temporary.exists()):
+            keys = ("dev", "ino", "size", "mtime_ns", "ctime_ns")
+            signature = file_signature(temporary)
+            if (signature[2] == size_needed
+                    and dict(zip(keys, signature)) == receipt.get("handoff_final_identity")):
+                size_needed = 0
+        if shutil.disk_usage(self.root).free < size_needed + 64 * 1024 * 1024:
             raise StoreError("下载空间不足", 409)
         self._phase(job_id, "downloading", temporary_owned=True)
         last_save = [0.0]
@@ -1551,8 +1710,9 @@ class StoreApp:
 
         download_started = [False]
         def download_once():
+            nonlocal source
             if download_started[0]:
-                self._obtain_cloud_file(job_id)
+                source = self._obtain_cloud_file(job_id)
                 self.job_paths(job)
                 if temporary.exists() and job.get("download_backend", "bdpan") != "fnos":
                     current = self.db.get_job(job_id)
@@ -1564,27 +1724,112 @@ class StoreApp:
                 self._restore_baidu_retry(job_id, "download:file")
                 last_save[0] = 0.0
             download_started[0] = True
-            self._download_transport(job_id, "single", job["cloud_file"], temporary, progress)
-        self._baidu_call(job_id, "download:file", "下载当前安装包", download_once, kind="download")
+            return self._download_transport(job_id, "single", source, temporary, progress)
+        cloud = self._baidu_call(job_id, "download:file", "下载当前安装包", download_once, kind="download")
         self._phase(job_id, "verifying")
         self.job_paths(job)
-        identity = file_identity(temporary)
-        size, md5, sha256 = self._hash_file(job_id, temporary, "download_file", "校验下载文件")
-        if size != job["file"]["size"] or md5 != job["cloud_file"]["md5"] or file_identity(temporary) != identity:
+        signature = file_signature(temporary)
+        identity = {"device": signature[0], "inode": signature[1]}
+        try:
+            if signature[2] != job["file"]["size"] or signature[2] != cloud.get("size"):
+                raise StoreError("下载文件的实际大小与云端记录不符，无法核验 MD5，已保留缓存", 409)
+            from package_integrity import is_fih_v3
+            strict, _ = self._download_checksum_values(job["file"], cloud)
+            if not strict and is_fih_v3(temporary):
+                proof = self._verify_package_integrity(job_id, temporary)
+                if proof.get("scan_method") == "single_pass":
+                    size, md5, sha256 = proof["file_size"], proof["md5"], proof["sha256"]
+                    self._remember_file_hash(job_id, temporary, (size, md5, sha256), signature)
+                else:
+                    # Older helpers prove the full image but do not hash the
+                    # whole file. Keep the full read for their hash manifest.
+                    size, md5, sha256 = self._hash_file(job_id, temporary, "download_file", "记录安装包摘要")
+                verification_method = "package_integrity"
+            else:
+                size, md5, sha256 = self._hash_file(job_id, temporary, "download_file", "校验下载文件")
+                verification_method = self._verify_download_checksum(job_id, temporary, md5, job["file"], cloud)
+            if file_signature(temporary) != signature:
+                raise StoreError("校验期间安装包发生变化，已停止安装", 409)
+        except Exception:
             self._verification_failed(job_id)
-            raise StoreError("下载文件大小或 MD5 校验失败，不会安装", 409)
+            raise
         # Recheck the destination before rename. Per-job directories are private.
         if final.exists() or final.is_symlink():
             raise StoreError("目标出现未知文件，不会覆盖", 409)
         self._publish_hashed_file(job_id, temporary, final)
-        self.db.update(job_id, download_verified=True, local_md5=md5, sha256=sha256, local_path=str(final),
-                       file_identity=identity,
+        self.db.update(job_id, download_verified=True, cloud_verified=True, cloud_file=cloud,
+                       local_md5=md5, sha256=sha256, local_path=str(final),
+                       file_identity=identity, verification_method=verification_method,
                        download={"bytes": size, "total_bytes": size, "percent": 100, "speed_bps": 0})
+
+    @staticmethod
+    def _download_checksum_values(selected, cloud):
+        sources = [cloud]
+        if selected.get("md5") or selected.get("md5_raw"):
+            sources.append(selected)
+        kinds = [stored_md5_kind(item) for item in sources]
+        if "unavailable" in kinds:
+            raise StoreError("网盘文件校验值缺失或格式无效，已保留缓存", 409)
+        strict = [item["md5"] for item, kind in zip(sources, kinds) if kind == "hex"]
+        encoded = {item["md5"] for item in sources}
+        if not strict and len(encoded) != 1:
+            raise StoreError("所选资源与云端文件的编码校验值不一致，已保留缓存", 409)
+        return strict, encoded
+
+    def _verify_download_checksum(self, job_id, path, local_md5, selected, cloud):
+        strict, encoded = self._download_checksum_values(selected, cloud)
+        if strict:
+            if any(value != local_md5 for value in strict):
+                raise StoreError("下载文件与网盘提供的整文件 MD5 不符，已保留缓存", 409)
+            return "cloud_md5"
+        if local_md5 in encoded:
+            return "decoded_md5_match"
+        self._verify_package_integrity(job_id, path)
+        return "package_integrity"
+
+    def _verify_package_integrity(self, job_id, path):
+        from package_integrity import PackageIntegrityError, verify_fih
+
+        file_size = file_signature(path)[2]
+        started = timestamp()
+        value = {"operation": "package_integrity", "label": "校验安装包内部数据",
+                 "file_name": Path(path).name, "state": "hashing", "bytes": 0, "total_bytes": None,
+                 "percent": None, "started_at": started, "updated_at": started}
+        self.db.update(job_id, verification=value)
+        last_save = 0.0
+
+        def report(done, total):
+            nonlocal last_save
+            self._checkpoint(job_id)
+            now = time.monotonic()
+            if total > 0 and (now - last_save >= .3 or done == total):
+                value.update(bytes=done, total_bytes=total, percent=min(99.9, round(100 * done / total, 1)),
+                             updated_at=timestamp())
+                if total == file_size:
+                    value["progress_scope"] = "whole_file"
+                self.db.update(job_id, verification=value)
+                last_save = now
+        try:
+            proof = verify_fih(path, progress=report, cancel=lambda: self._checkpoint(job_id))
+        except PackageIntegrityError as exc:
+            raise StoreError(str(exc), 409) from None
+        self._checkpoint(job_id)
+        if (proof.get("ok") is not True or proof.get("method") != "ps5_fih_full"
+                or not proof.get("checks") or not proof.get("verified_bytes")):
+            raise StoreError("安装包没有返回完整的数据校验结果，已保留缓存", 409)
+        self.db.update(job_id, verification={**value, "state": "completed", "percent": 100.0, "updated_at": timestamp()},
+                       package_integrity=proof)
+        return proof
 
     def _download_transport(self, job_id, operation, cloud_file, temporary, progress):
         job = self.db.get_job(job_id)
         if job.get("download_backend", "bdpan") == "bdpan":
-            return self.baidu.download(cloud_file["path"], temporary, self.cancel_events[job_id], progress)
+            if job.get("source_kind") == "cloud_library":
+                self.cloud_library.verify_baidu_file(cloud_file)
+            self.baidu.download(cloud_file["path"], temporary, self.cancel_events[job_id], progress)
+            if job.get("source_kind") == "cloud_library":
+                self.cloud_library.verify_baidu_file(cloud_file)
+            return cloud_file
         from fnos_download import FnosDownloader
         try:
             mapping = self.fnos.require_available()
@@ -1597,9 +1842,24 @@ class StoreApp:
                     states = dict(self.db.get_job(job_id).get("fnos_downloads") or {})
                     states[operation] = state
                     self.db.update(job_id, fnos_downloads=states)
-            return downloader.download(cloud_file, temporary, operation_key=job_id + "-" + operation,
+            share = ({"url": job["share_url"], "password": job["share_pwd"], "fs_id": cloud_file["fs_id"],
+                      "archive_dir": self._game_cloud_dir(job["title"], job_id)}
+                     if self._uses_fnos_share(job, operation) else None)
+            receipt = downloader.download(cloud_file, temporary, operation_key=job_id + "-" + operation,
                 load_state=load_state, save_state=save_state,
-                cancel=self.cancel_events[job_id], progress=progress)
+                cancel=self.cancel_events[job_id], progress=progress, share=share)
+            if share is None:
+                metadata = receipt.get("source_metadata") or {}
+                if metadata.get("md5"):
+                    return normalize_item(metadata)
+                return cloud_file
+            filing = receipt.get("cloud_filing")
+            if filing:
+                self.db.update(job_id, cloud_filing=filing)
+            metadata = receipt.get("source_metadata")
+            if not isinstance(metadata, dict):
+                raise StoreError("飞牛未返回下载文件的云端核验信息", 502)
+            return normalize_item(metadata)
         except FnosCancelled:
             raise Cancelled() from None
         except FnosError as exc:
@@ -1626,6 +1886,26 @@ class StoreApp:
         return present, match, inventory["artifacts"]
 
     @staticmethod
+    def _header_package_type(package):
+        # PS5Upload v12.6.30 parse-split labels every non-patch FIH as PS5GD.
+        # Its installer uses PS5AC when the header identifies additional content.
+        reported = package.get("package_type")
+        if reported != "PS5GD" or package.get("category") != "ac":
+            return reported
+        kind = package.get("kind")
+        flags = package.get("content_flags")
+        title = package.get("title_id")
+        content = package.get("content_id")
+        if (package.get("platform") == "ps5" and isinstance(kind, dict) and kind.get("kind") == "ps5_finalized"
+                and type(kind.get("format_version")) is int and kind["format_version"] == 3
+                and type(package.get("content_type")) is int and package["content_type"] == 0x21
+                and type(flags) is int and 0 <= flags <= 0xffffffff and not flags & 0x40100000
+                and isinstance(title, str) and re.fullmatch(r"PPSA[0-9]{5}", title)
+                and isinstance(content, str) and re.fullmatch(rf"[A-Z]{{2}}[0-9]{{4}}-{title}_[0-9]{{2}}-[A-Za-z0-9_-]{{16}}", content)):
+            return "PS5AC"
+        return reported
+
+    @staticmethod
     def _parsed_package(parsed, expected_size):
         head = parsed.get("head", {})
         package = {k: head.get(k) for k in ("title_id", "content_id", "category", "app_ver", "fingerprint", "package_type")}
@@ -1634,6 +1914,7 @@ class StoreApp:
                 or not all(isinstance(package[k], str) and package[k] for k in ("content_id", "category", "package_type"))):
             raise StoreError("包解析未给出可核验的身份或大小", 409)
         package.update({k: head[k] for k in ("kind", "authenticity", "platform", "content_type", "content_flags") if k in head})
+        package["package_type"] = StoreApp._header_package_type(package)
         return package
 
     def _recheck_install(self, job_id):
@@ -1649,8 +1930,10 @@ class StoreApp:
         # parse-split reads bounded header/identity samples. Full source hashing
         # already ran before submission; this read-only path does not resend it.
         package = self._parsed_package(self.engine.parse(final), job["file"]["size"])
-        if any(package.get(k) != job["package"].get(k) for k in
-               ("title_id", "content_id", "category", "app_ver", "fingerprint", "package_type")):
+        self.plans.validate_package(job, package)
+        saved = job["package"]
+        if (package["package_type"] != self._header_package_type(saved) or any(
+                package.get(k) != saved.get(k) for k in ("title_id", "content_id", "category", "app_ver", "fingerprint"))):
             raise StoreError("安装复核的来源包与原安装身份不符，不会重新安装", 409)
         self.db.update(job_id, package=package)
         self._phase(job_id, "installing", installation={**job.get("installation", {}), "state": "verifying"})
@@ -1661,6 +1944,10 @@ class StoreApp:
         self._reuse_download(job, final, operation="preinstall_package", label="安装前校验安装包")
         source_signature = file_signature(final)
         package = self._parsed_package(self.engine.parse(final), job["file"]["size"])
+        self.plans.validate_package(job, package)
+        if (job.get("verification_method") == "package_integrity" and
+                (job.get("package_integrity") or {}).get("content_id") != package["content_id"]):
+            raise StoreError("待安装内容的标识与包内完整性校验记录不符，已保留缓存", 409)
         address = job.get("console_address") or self.db.setting("ps5_addr")
         if not address:
             raise StoreError("请先在主机游戏页面连接并配对 PS5；已下载文件保留", 409)
@@ -1687,14 +1974,22 @@ class StoreApp:
             return
         elif job.get("install_attempted"):
             raise StoreError("上次安装提交结果未知；禁止自动重提，请核查主机", 409)
-        if present and match:
-            self._complete(job_id, match, reused=True)
-            return
-        if present or artifacts:
-            raise StoreError("主机已有同 Title ID 的内容且指纹不匹配，禁止覆盖或重装", 409)
-        preflight = self.engine.preflight(address, package, job["file"]["size"])
-        if preflight.get("state") != "not_installed":
-            raise StoreError("安装预检不是 not_installed，已阻止覆盖（" + safe_error(preflight.get("state", "unknown")) + "）", 409)
+        if package_role(package) in {"update", "dlc"}:
+            artifact, evidence = self.components.check_before(job_id, address, package, job["file"]["size"], present, match, artifacts)
+            if artifact:
+                self._complete(job_id, artifact, reused=True, verification=evidence)
+                return
+        else:
+            if package_role(package) != "base":
+                raise StoreError("无法确认安装包是游戏本体、升级补丁或 DLC，已保留文件", 409)
+            if present and match:
+                self._complete(job_id, match, reused=True)
+                return
+            if present or artifacts:
+                raise StoreError("主机已有同 Title ID 的内容且指纹不匹配，禁止覆盖或重装", 409)
+            preflight = self.engine.preflight(address, package, job["file"]["size"])
+            if preflight.get("state") != "not_installed":
+                raise StoreError("安装预检不是 not_installed，已阻止覆盖（" + safe_error(preflight.get("state", "unknown")) + "）", 409)
         if file_signature(final) != source_signature:
             raise StoreError("等待安装期间来源文件发生变化，未提交安装", 409)
         # Persist before the side effect; an uncertain POST never gets replayed.
@@ -1751,10 +2046,13 @@ class StoreApp:
                     raise StoreError("安装未通过：" + safe_error(status.get("verdict") or status.get("reason") or "unknown"), 409)
                 present, match, artifacts = self._inventory(address, package, job["file"]["size"])
                 verification = None
-                if present and not match:
-                    match, verification = self._ps5_inner_image_match(job_id, address, package, status, artifacts, status_source)
-                if not present or not match:
-                    raise StoreError("安装后主机库存或包指纹未通过核验，本地文件保留", 409)
+                if package_role(package) in {"update", "dlc"}:
+                    match, verification = self.components.verify_after(job_id, address, package, status, artifacts, status_source)
+                else:
+                    if present and not match:
+                        match, verification = self._ps5_inner_image_match(job_id, address, package, status, artifacts, status_source)
+                    if not present or not match:
+                        raise StoreError("安装后主机库存或包指纹未通过核验，本地文件保留", 409)
                 self._complete(job_id, match, verification=verification)
                 return
             if time.monotonic() >= deadline:
@@ -1829,19 +2127,34 @@ class StoreApp:
     def _complete(self, job_id, artifact, reused=False, verification=None):
         job = self.db.get_job(job_id)
         address = job.get("console_address") or self.db.setting("ps5_addr")
-        rows, _, _ = self.console._appdb(address)
-        if job.get("package", {}).get("title_id") not in rows:
-            raise StoreError("包文件存在，但系统应用数据库未确认注册；本地文件保留，请先检查主机", 409)
+        if (verification or {}).get("component_role") != "dlc":
+            rows, _, _ = self.console._appdb(address)
+            if job.get("package", {}).get("title_id") not in rows:
+                raise StoreError("包文件存在，但系统应用数据库未确认注册；本地文件保留，请先检查主机", 409)
         retain = job["retain_hours"]
         installation = {"state": "verified", "verdict": "reused" if reused else "installed", "reused": reused,
                         "path": artifact["path"], "medium": "M.2" if artifact["path"].startswith("/mnt/ext1/") else "主机存储"}
+        if (verification or {}).get("method") == "component_dlc_registration":
+            if verification.get("component_role") != "dlc" or artifact.get("kind") != "dlc_registration":
+                raise StoreError("DLC 登记核验类型不一致；本地文件保留", 409)
+            # Registration metadata proves this add-on was registered, not that
+            # a separate PKG lives on the volume containing its SFO file.
+            installation.update(path=None, medium="仅解锁内容，无独立数据包",
+                                registration_path=verification["registration_path"],
+                                metadata_sha256=verification["metadata_sha256"])
         if verification:
             installation.update(verification_method=verification["method"], installed_version=verification["installed_version"],
                                 version_verified=verification["version_verified"],
-                                verification_note="已按 PS5 内层包规则核验并确认系统登记" +
-                                ("；安装版本一致" if verification["version_verified"] else "；主机未返回版本，未进行版本比对"))
+                                verification_note=verification.get("note") or ("已按 PS5 内层包规则核验并确认系统登记" +
+                                ("；安装版本一致" if verification["version_verified"] else "；主机未返回版本，未进行版本比对")))
+        if not self.bundles.completed(job_id, installation, verification):
+            self.db.update(job_id, installation=installation, installation_verified=True,
+                           install_verification=verification, cleanup_at=None, percent=None)
+            return
         self.db.update(job_id, phase="completed", percent=100, error=None, installation_verified=True,
                        installation=installation, install_verification=verification,
+                       cleanup_file_proofs={path: {"signature": list(signature), "hashes": list(hashes)}
+                           for path, (signature, hashes) in (self._hash_proofs(job_id) or {}).items()},
                        completed_at=timestamp(),
                        cleanup_at=None if retain == -1 else time.time() + retain * 3600)
         self.cleanup_wake.set()
@@ -1850,6 +2163,7 @@ class StoreApp:
         deadline = job.get("cleanup_at")
         return (job.get("phase") == "completed" and job.get("installation_verified") is True
                 and job.get("download_verified") is True and not job.get("cleaned_at")
+                and all(x.get("state") == "completed" for x in job.get("package_bundle", []))
                 and type(deadline) in (int, float) and 0 <= deadline <= now)
 
     def _cleanup_guard(self, job, now):
@@ -1864,21 +2178,38 @@ class StoreApp:
                 and state.get("phase") != "handed_off" for state in states.values()):
             raise StoreError("飞牛远端下载尚未确认停写，自动清理已保留缓存", 409)
         paths = {job.get("local_path")}
+        paths.update(x.get("local_path") for x in self.bundles.cleanup_records(job))
         paths.update(v.get("local_path") for v in job.get("archive_files", []) if isinstance(v, dict))
         paths.discard(None)
         for other in self.db.items("jobs"):
             if other["id"] == job["id"] or other.get("cleaned_at"):
                 continue
             references = {other.get("local_path")}
+            references.update(x.get("local_path") for x in self.bundles.cleanup_records(other))
             references.update(v.get("local_path") for v in other.get("archive_files", []) if isinstance(v, dict))
             if paths.intersection(references):
                 raise StoreError("其他任务仍在使用本地文件，自动清理已保留缓存", 409)
         return True
 
-    def _cleanup_file(self, path, verify):
-        """Build one owned, content-verified deletion item without a global lock."""
+    def _cleanup_file(self, path, verify, job=None, record=None):
+        """Build a deletion item using an unchanged installed file's ownership proof.
+
+        Only _complete saves these live hash proofs. They are used for deletion,
+        never for installation or a retry. Older records and changed files take
+        the existing content-verification path.
+        """
         before = file_signature(path)
-        verify()
+        proofs = (job or {}).get("cleanup_file_proofs")
+        proof = proofs.get(self._hash_path(path)) if isinstance(proofs, dict) else None
+        record = record or {}
+        expected_hashes = [record.get("file", record).get("size"),
+                           record.get("local_md5", record.get("md5_verified")), record.get("sha256")]
+        unchanged = (self._hash_cache_supported and isinstance(proof, dict)
+                     and proof.get("signature") == list(before) and proof.get("hashes") == expected_hashes
+                     and record.get("file_identity") == {"device": before[0], "inode": before[1]}
+                     and (record.get("download_verified") or record.get("verified") or record.get("download_complete")))
+        if not unchanged:
+            verify()
         if file_signature(path) != before:
             raise StoreError("清理校验期间文件发生变化，已停止", 409)
         return {"path": path.relative_to(self.root).as_posix(), "is_dir": False, "size": before[2],
@@ -1938,7 +2269,7 @@ class StoreApp:
                         manifest = self.archives.cleanup(job)
                     else:
                         _, final, _ = self.job_paths(job)
-                        manifest = [self._cleanup_file(final, lambda: self._reuse_download(job, final))] if final.exists() else []
+                        manifest = [self._cleanup_file(final, lambda: self._reuse_download(job, final), job, job)] if final.exists() else []
                     with self.control_lock:
                         current = self.db.get_job(job_id)
                         if current != job or not self._cleanup_guard(current, now):
@@ -2044,6 +2375,15 @@ def make_handler(app):
                     result = app.status()
                 elif path == "/api/cloud/accounts" and method == "GET":
                     result = app.cloud_accounts.list_accounts()
+                elif path == "/api/cloud/library" and method == "GET":
+                    raw_page = query.get("page", ["1"])[0]
+                    if not re.fullmatch(r"[0-9]{1,4}", raw_page):
+                        raise StoreError("网盘目录页码无效")
+                    result = app.cloud_library.list(query.get("channel", ["fnos"])[0], query.get("path", ["/"])[0],
+                                                    int(raw_page))
+                elif path == "/api/cloud/library/jobs" and method == "POST":
+                    result = app.create_job(data, library=True)
+                    status = 201
                 elif path == "/api/cloud/baidu/check" and method == "POST":
                     result = app.cloud_accounts.check(force=True)
                 elif path == "/api/cloud/fnos" and method == "GET":
@@ -2066,6 +2406,8 @@ def make_handler(app):
                 elif path == "/api/catalog":
                     result = build_catalog_view(app.db.items("catalog")) if method == "GET" else app.add_catalog(data)
                     status = 201 if method == "POST" else 200
+                elif (match := re.fullmatch(r"/api/resources/([A-Za-z0-9_-]{1,100})/resolve", path)) and method == "POST":
+                    result = app.resolve_resource(match[1])
                 elif path == "/api/catalog/torrents" and method == "POST":
                     result = app.add_catalog(data, local_torrent=True)
                     status = 201
@@ -2087,8 +2429,17 @@ def make_handler(app):
                 elif path == "/api/share/browse" and method == "POST":
                     result = app.browse(data)
                 elif path == "/api/jobs":
-                    result = {"items": [app.public_job(x) for x in app.db.items("jobs")]} if method == "GET" else app.create_job(data)
+                    result = {"items": [app.public_job(x) for x in app.db.items("jobs")], "plans": app.plans.list()} if method == "GET" else app.create_job(data)
                     status = 201 if method == "POST" else 200
+                elif path == "/api/install-plans" and method in {"GET", "POST"}:
+                    result = {"items": app.plans.list()} if method == "GET" else app.plans.create(data)
+                    status = 201 if method == "POST" else 200
+                elif (match := re.fullmatch(r"/api/install-plans/([0-9a-f]{32})/use-installed-base", path)) and method == "POST":
+                    result = app.plans.use_installed_base(match[1], data)
+                elif (match := re.fullmatch(r"/api/install-plans/([0-9a-f]{32})", path)) and method == "GET":
+                    result = app.plans.get(match[1])
+                elif (match := re.fullmatch(r"/api/jobs/([0-9a-f]{32})/select-packages", path)) and method == "POST":
+                    result = app.bundles.select(match[1], data)
                 elif (match := re.fullmatch(r"/api/jobs/([0-9a-f]{32})/select-package", path)) and method == "POST":
                     result = app.archives.select(match[1], data)
                 elif path == "/api/settings":
@@ -2106,6 +2457,18 @@ def make_handler(app):
                 elif path == "/api/sources":
                     result = {"items": app.sources.list_sources(), "cache": app.sources.cache_stats()} if method == "GET" else app.sources.create_source(data)
                     status = 201 if method == "POST" else 200
+                elif (match := re.fullmatch(r"/api/sources/([0-9a-f]{32})/(auth|captcha|login|logout)", path)):
+                    action = match[2]
+                    if method != ("GET" if action in {"auth", "captcha"} else "POST"):
+                        raise StoreError("接口不存在", 404)
+                    if action == "auth":
+                        result = app.sources.source_auth_status(match[1], check=query.get("check", [""])[0] == "true")
+                    elif action == "captcha":
+                        result = app.sources.source_captcha(match[1])
+                    elif action == "login":
+                        result = app.sources.login_source(match[1], data)
+                    else:
+                        result = app.sources.clear_source_auth(match[1])
                 elif (match := re.fullmatch(r"/api/sources/([0-9a-f]{32})/(update|delete|sync)", path)) and method == "POST":
                     if match[2] == "update":
                         result = app.sources.update_source(match[1], data)
@@ -2158,7 +2521,7 @@ def make_handler(app):
                         raise StoreError("接口不存在", 404)
                 self.reply(status, result)
             except (StoreError, CacheError, ResourceError, ConsoleError, ConsoleConnectionError, DiscoveryError, ArchiveError,
-                    FnosError, CloudSettingsError, CloudAuthorizationError) as exc:
+                    FnosError, CloudSettingsError, CloudLibraryError, CloudAuthorizationError) as exc:
                 self.reply(exc.status, {"error": safe_error(exc)})
             except (BrokenPipeError, ConnectionResetError):
                 pass

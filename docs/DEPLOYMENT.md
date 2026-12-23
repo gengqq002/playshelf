@@ -3,31 +3,48 @@
 ## 1. 前置条件
 
 - Linux `amd64` NAS、Docker Engine 和 Docker Compose v2；Dockge 可选。ARM64 尚未适配。
-- NAS 可访问 GHCR、资源站和所用网盘。PS5 可禁止访问外网，但需要与 NAS 在局域网内互通。
-- PS5 已能加载兼容的 PS5Upload Helper。商店不会安装漏洞环境或修改主机自动启动配置。
+- NAS 可访问 Docker Hub、使用的资源站和网盘。PS5 只需在局域网中与 NAS 双向互通。
+- 安装到 PS5 时，主机需运行兼容的 PS5Upload Helper。只下载到 NAS 时可稍后再连接主机。
 - 足够的磁盘空间：分卷和解压后的 PKG／FPKG 会同时占用空间。
 
 公共镜像包含 PlayShelf、原版 PS5Upload Engine、百度 CLI、fnOS CLI、7-Zip、Pillow 和 ZXing-C++。无需额外数据库或 PS5Upload 容器。飞牛下载方式需要另一台运行官方百度应用的飞牛设备，相关系统和应用不包含在镜像内。
 
 ## 2. 取得部署文件
 
-v0.2.0 镜像为 `ghcr.io/gengqq002/playshelf:0.2.0`。源码仓库与镜像均公开，普通安装无需登录 GitHub，也不需要 Git、Python 或本地构建。
+[Docker Hub](https://hub.docker.com/r/gengqq002/playshelf) 提供版本标签 `docker.io/gengqq002/playshelf:0.3.0` 和滚动标签 `docker.io/gengqq002/playshelf:latest`。以下示例固定 0.3.0，适用于常规 rootful Docker。请在 NAS 的 root 终端执行，所有命令均从同一个项目目录继续。
 
-在 NAS 上的新空目录执行：
+在存放项目的目录下创建新的 `playshelf` 文件夹。使用 Dockge 时，先进入它实际配置的 stacks 根目录。
 
 ```sh
 mkdir playshelf && cd playshelf
-docker pull ghcr.io/gengqq002/playshelf:0.2.0
-docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.2.0 \
-  /opt/playshelf-deploy/deploy.tar.gz | tar -xz
-cp .env.example .env
 ```
 
-部署包包含 `compose.yaml`、`.env.example` 和说明文档。该 Compose 直接拉取公共镜像，没有 `build:`；不要与源码目录中用于本地构建的 `compose.yaml` 混淆。示例命令适用于 NAS 的 Linux shell。
+任选一种方式获取 Compose 文件和环境变量模板。
+
+**从镜像提取**
+
+```sh
+docker pull docker.io/gengqq002/playshelf:0.3.0
+docker run --rm --entrypoint cat docker.io/gengqq002/playshelf:0.3.0 \
+  /opt/playshelf-deploy/deploy.tar.gz | tar -xz
+```
+
+**从 GitHub Release 下载**
+
+从 [v0.3.0 发布页](https://github.com/gengqq002/playshelf/releases/tag/v0.3.0) 取得 `deploy.tar.gz`，放进刚才创建的目录并运行 `tar -xzf deploy.tar.gz`。也可直接执行以下命令。
+
+```sh
+curl -fL -o deploy.tar.gz https://github.com/gengqq002/playshelf/releases/download/v0.3.0/deploy.tar.gz
+tar -xzf deploy.tar.gz
+```
+
+两个入口提供相同的部署包，包含 `compose.yaml`、`.env.example` 和文档。启动时 Docker 会从 Docker Hub 拉取缺少的镜像。
+
+**已有 Git 源码时**，将仓库中的 `compose.release.yaml` 复制到上述空目录并改名为 `compose.yaml`，同时复制 `.env.example`。在下一步显式设置 `IMAGE_TAG=0.3.0`。仓库根目录的 `compose.yaml` 含有 `build:`，供第 10 节本地构建使用。
 
 ## 3. 配置目录并启动
 
-编辑 `.env`，填写本机 NAS 地址和持久化目录。保持 `IMAGE_TAG=0.2.0` 可固定本次版本。
+首次安装运行 `cp .env.example .env`，再编辑 `.env`。把 `NAS_IP` 改成 NAS 实际局域网地址，确认 `IMAGE_TAG=0.3.0` 和三个宿主目录。保留默认目录时，首次安装只需填写 NAS 地址。
 
 | 变量 | 用途 | 默认／要求 |
 |---|---|---|
@@ -38,21 +55,27 @@ cp .env.example .env
 | `STATE_DIR` | 数据库、访问密钥、设置、封面和 Engine 身份 | `./data/state` |
 | `DOWNLOAD_DIR` | 分卷、安装包、解压结果及暂存目录 | `./data/downloads` |
 | `BDPAN_DIR` | 该安装者自己的百度 CLI 授权目录 | `./data/bdpan` |
-| `IMAGE_TAG` | 公共镜像版本标签 | `0.2.0` |
+| `IMAGE_TAG` | 公共镜像版本标签 | 推荐 `0.3.0`，可选 `latest` |
 | `TZ` | 容器时区 | `Asia/Shanghai` |
 
+**先创建宿主目录**。默认容器以 root 运行，暂不支持 `PUID`／`PGID`。`BDPAN_DIR` 必须由容器运行用户独占，目录权限为 `0700`。以下命令在空项目中以 root 创建目录。自定义路径时换成实际路径，下载目录须允许写入、重命名和删除。
+
 ```sh
-# 自定义路径时，改为创建 .env 中填写的实际目录。
 mkdir -p data/state data/downloads data/bdpan
 chmod 700 data/state data/bdpan
+```
+
+如果这些专用目录先前由普通用户创建，常规 rootful Docker 下请核对属主。仅对本次新建的两个本地私有目录执行 `chown root:root data/state data/bdpan`，再设置上述权限。使用用户命名空间时，按容器实际映射的 UID 配置。远程共享仅用于下载目录，见第 7 节。
+
+接下来用 Compose 启动。使用 Dockge 时改由第 8 节启动同一个项目。
+
+```sh
 docker compose config --quiet
 docker compose up -d store
 docker compose ps
 ```
 
-Compose 不会代为创建缺失的宿主绑定目录。默认容器以 root 运行，当前不支持 `PUID`／`PGID`。状态与授权目录应保留在安装者自己的 NAS，不共享给其他使用者。下载目录需要读写、重命名和清理权限。
-
-`/api/health` 仅代表商店进程存活；PS5 就绪和网盘授权分别以页面检测为准。
+等待 `docker compose ps` 中的 `store` 显示 `healthy`。若未启动，执行 `docker compose logs --tail 80 store` 检查目录、端口和权限。`/api/health` 用于检查 Web 进程，主机和网盘分别在页面中检测。
 
 ### 端口与网络
 
@@ -74,15 +97,29 @@ docker compose exec store cat /state/admin-token
 
 打开 `http://<NAS_IP>:<WEB_PORT>`，输入这台 NAS 首次启动时生成的访问密钥。不同安装者使用自己的状态目录，密钥独立生成；不要复制开发者的数据库、授权文件或主机身份。密钥文件权限为 `600`，不要贴到公开日志或截图中。
 
-先通过“主机游戏 → 连接 PS5”完成第 6 节，再到“网盘管理”授权。商店设置中的默认保留时间只影响新任务；已有安装完成任务可在存储管理预览后确认应用新策略。新清理时间已到期的任务会在后续清理周期处理，确认前请核对预览。
+需要安装到主机时，先连接 PS5，再授权网盘。只下载到 NAS 可直接进入第 6 节。
 
-## 5. 百度网盘授权
+## 5. PS5 Helper 与 Web 配对
 
-在“网盘管理”选择百度 CLI 授权，阅读并确认官方提示，打开官方链接，用自己的百度账号完成授权，再回商店点击“已在百度完成授权，检查一次”。百度 CLI 流程不需要输入一次性授权码。凭据由 CLI 保存在独立的 `/bdpan-config` 挂载目录，页面不返回 Token、Cookie 或凭据文件内容。
+1. 按 [PS5Upload 固定版本说明](https://github.com/phantomptr/ps5upload/tree/v12.6.30) 在 PS5 加载兼容 Helper，已有自动加载配置可继续使用。
+2. 打开“主机游戏 → 连接 PS5”，输入主机实际局域网 IP，点击“检测连接”。
+3. Helper 响应后点击“发起配对”。已有配对可直接复用。若 PS5 显示六位码，在向导输入完整六位数字并点击“确认配对码”。
+4. 再次检测连接，待主机就绪后点击“保存并使用此主机”。回到“主机游戏”核对设备状态和存储容量。
+
+若主机未开放配对或拒绝新设备，通过主机端或已有受信任的 PS5Upload 客户端允许连接，再重试。不要删除现有身份解决配对失败。向导不重置身份或更改自动加载顺序。
+
+Engine 身份保存在 `/state/ps5upload`。只在迁移自己的部署时备份并迁移；不要复制给其他安装者，也不要同时运行两个使用相同身份的 Engine。日常使用无需 Windows 安装端常驻。
+
+## 6. 百度网盘授权
+
+1. 打开“网盘管理”，点击“授权百度账号”。阅读并确认提示，点击“生成授权链接”。
+2. 打开链接，用自己的账号在百度网页完成授权。返回商店点击“已在百度完成授权，检查一次”。百度 CLI 无需输入授权码。
+3. 核对账号与服务端访问状态，选择“百度 CLI · NAS 下载”作为默认方式。凭据保存在独立的 `/bdpan-config` 挂载目录。
+4. 进入“游戏资源库”，通过“添加资源”加入自己的百度分享，或从“我的网盘 · PS5”选择已有文件。用一个小文件测试“仅下载”，确认任务进度和 NAS 存储。需要安装时，选择对应的 PKG／FPKG 并在“下载任务”核对主机结果。[使用说明](USAGE.md)
 
 已有授权可直接检测。授权到期时间、服务端访问状态和会员类型分开显示；网络失败不等于授权失效，普通 VIP／SVIP 也不能证明 NAS 专属权益可用。官方行为见 [百度认证指南](https://github.com/baidu-netdisk/bdpan-storage/blob/baidu-drive/v1.7.8/skills/baidu-drive/reference/authentication.md)。
 
-选择飞牛时，配置地址和目录，完成飞牛 OAuth，绑定其百度应用中已登录的账号，核验共享目录后再选择为默认通道。飞牛 OAuth 需要一次性授权码，详见 [飞牛接入](FNOS.md)。默认方式只影响新任务；排队或下载中的任务会阻止修改正在使用的账号和连接。
+使用飞牛时，填写地址和目录，通过一次性授权码完成飞牛 OAuth，绑定其百度应用内的账号，核验共享目录，再选为默认通道。浏览外部分享仍需授权百度 CLI，飞牛可用不同账号下载。默认通道只影响新任务。[飞牛接入指南](FNOS.md)
 
 当前可用方式是百度 CLI 和飞牛百度应用；夸克、115 及 Windows 客户端保持待接入。会员权益与速度取决于实际通道和服务端，不承诺与桌面客户端一致。
 
@@ -99,17 +136,6 @@ docker compose exec store bash /tmp/baidu-drive/scripts/login.sh
 
 若脚本要求确认，阅读提示后由安装者决定是否执行 `login.sh --confirmed`。浏览器授权成功后再次运行不带 `--confirmed` 的脚本领取凭据；单独运行 `whoami` 不会领取待授权凭据。不要在下载任务进行期间替换账号。
 
-## 6. PS5 Helper 与 Web 配对
-
-1. 按 [PS5Upload 固定版本说明](https://github.com/phantomptr/ps5upload/tree/v12.6.30) 在 PS5 加载兼容 Helper，已有自动加载配置可继续使用。
-2. 打开“主机游戏 → 连接 PS5”，输入主机实际局域网 IP，执行连接检测。
-3. Helper 正常响应后发起配对；已接受的身份直接复用。若 PS5 显示六位码，在向导输入并确认。
-4. 再次检测安装就绪状态，成功后保存连接。端口可达或配对成功不会被单独当作安装就绪。
-
-若主机未开放配对或拒绝新设备，通过主机端或已有受信任的 PS5Upload 客户端允许连接，再重试。不要删除现有身份解决配对失败。向导不重置身份或更改自动加载顺序。
-
-Engine 身份保存在 `/state/ps5upload`。只在迁移自己的部署时备份并迁移；不要复制给其他安装者，也不要同时运行两个使用相同身份的 Engine。日常使用无需 Windows 安装端常驻。
-
 ## 7. 本地、SMB 和 NFS 存储
 
 `STATE_DIR` 和 `BDPAN_DIR` 建议用 NAS 本地可靠文件系统。`DOWNLOAD_DIR` 可用本地目录或宿主已挂载的 SMB／NFS 路径。
@@ -120,17 +146,17 @@ Engine 身份保存在 `/state/ps5upload`。只在迁移自己的部署时备份
 
 ## 8. 使用 Dockge
 
-在 Dockge stacks 下新建 `playshelf` 目录，执行第 2 节取出部署包，编辑 `.env` 并创建三个数据目录。让 Dockge 扫描该 stack 后直接拉取、启动 `store`，不需要构建镜像或复制整个源码仓库。
-
-在 NAS 终端读取首次访问密钥，后续连接和授权使用 Web。不要用另一 stack 复用同一状态、身份或下载目录。
+1. 在 Dockge 配置的 stacks 根目录下按第 2、3 节准备项目。若根目录为 `/opt/stacks`，则 `/opt/stacks/playshelf/` 下应直接看到 `compose.yaml`、`.env`、`data/state/`、`data/bdpan/` 和 `data/downloads/`。自定义存储时，以 `.env` 里的路径为准。
+2. 在 Dockge 重新扫描 stacks，打开 `playshelf`，确认 NAS 地址与镜像版本，启动 `store`。同一项目只需启动一次。
+3. 在 Dockge 的 `store` 容器终端运行 `cat /state/admin-token`，或在 NAS 项目目录执行第 4 节的命令。接着按第 4 至 6 节登录、配对与授权。
 
 ## 9. 升级、备份与恢复
 
-升级前等待正在提交的 PS5 安装完成，检查任务页后停止服务，备份自己的 `STATE_DIR`、`BDPAN_DIR`、`DOWNLOAD_DIR` 和 `.env`。仅保留数据库不能恢复已删除的包。
+等下载、传输及安装任务结束后停止服务，备份 `STATE_DIR`、`BDPAN_DIR`、`DOWNLOAD_DIR`、`compose.yaml` 和 `.env`。从 0.2.0 升级时，确认 Compose 的 `image` 已指向 `docker.io/gengqq002/playshelf:${IMAGE_TAG:-0.3.0}`，并将 `.env` 中的 `IMAGE_TAG` 改为 `0.3.0`。保留原有挂载目录与端口。
 
 ```sh
 docker compose stop store
-# 用 NAS 工具备份上述目录，随后在 .env 修改 IMAGE_TAG。
+# 完成备份，再更新镜像地址与版本。
 docker compose pull store
 docker compose up -d store
 docker compose ps
@@ -146,21 +172,22 @@ docker compose ps
 
 ```sh
 mkdir playshelf-source && cd playshelf-source
-docker run --rm --entrypoint cat ghcr.io/gengqq002/playshelf:0.2.0 \
+docker run --rm --entrypoint cat docker.io/gengqq002/playshelf:0.3.0 \
   /usr/local/share/playshelf/source.tar.gz | tar -xz
 ```
 
-本地构建需要 Git、Python 3.10+（含 xz 支持），并可访问官方发布源、PyPI 和 Ubuntu 软件源。取出的源码包没有 `.git`，先建立本地文件索引用于发布白名单检查，不需要 GitHub 登录或提交：
+本地构建需要 Git、Python 3.10+（含 xz 支持），并可访问 Docker Hub、GitHub、Rust crates、官方发布源、PyPI 和 Ubuntu 软件源。取出的源码包没有 `.git`，先建立本地文件索引用于发布白名单检查，不需要 GitHub 登录或提交：
 
 ```sh
 git init
 git add .
 python3 scripts/prepare_build.py
 python3 scripts/prepare_build.py --verify-only
-python3 scripts/make_release.py --version 0.2.0
+python3 scripts/make_release.py --version 0.3.0
 cp .env.example .env
 # 编辑 .env 并创建实际挂载目录。
 mkdir -p data/state data/downloads data/bdpan
+chmod 700 data/state data/bdpan
 docker compose build store
 docker compose up -d store
 ```
@@ -177,6 +204,7 @@ docker compose up -d store
 | Web 无法打开 | NAS_IP、端口占用、防火墙、容器日志 |
 | Web 显示 401 | 使用当前状态目录的访问密钥 |
 | PS5 未就绪 | Helper、主机地址、配对状态及双向网络 |
+| 百度授权目录权限错误 | 在容器内检查 `ls -ld /bdpan-config`，核对运行用户和 `0700` 权限 |
 | 网盘检测失败 | 分别检查授权与服务连接，不直接注销 |
 | 下载完成但等待安装 | 查看校验进度、具体阶段和主机状态 |
 | 文件没有立即清理 | 核验结果、该任务保留策略、自动清理开关 |

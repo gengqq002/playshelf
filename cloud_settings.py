@@ -25,7 +25,7 @@ PROVIDERS = (
         {"id": "bdpan", "name": "百度官方 CLI", "supported": True,
          "note": "使用部署者授权的百度账号，由 NAS 下载。"},
         {"id": "fnos", "name": "飞牛百度客户端", "supported": True,
-         "note": "连接飞牛并授权，使用其百度应用下载到共享目录。"},
+         "note": "用飞牛绑定的百度账号下载已有文件，或将分享保存到 /我的资源 后下载。"},
         {"id": "windows", "name": "Windows 客户端", "supported": False,
          "note": "待接入：尚无可用的客户端下载控制连接器。"}]},
     {"id": "quark", "name": "夸克网盘", "channels": [

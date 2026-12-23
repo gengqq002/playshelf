@@ -169,14 +169,18 @@ class JobHashProgressTests(unittest.TestCase):
 
     def test_download_digest_mismatch_at_100_percent_is_failed_not_verified(self):
         identity = self.new_job()
-        self.baidu.corrupt_download = True
+        self.baidu.download_hook = lambda path, *_: Path(path).write_bytes(b"!" * len(fixtures.PAYLOAD))
         self.app.run_job(identity)
         job = self.app.db.get_job(identity)
         self.assertEqual(job["phase"], "failed")
+        self.assertIn("MD5", job["error"])
         self.assertEqual(job["verification"]["percent"], 100)
         self.assertEqual(job["verification"]["state"], "failed")
         self.assertFalse(job.get("download_verified"))
         self.assertEqual(self.engine.install_calls, [])
+        _, final, temporary = self.app.job_paths(job)
+        self.assertFalse(final.exists())
+        self.assertEqual(temporary.stat().st_size, len(fixtures.PAYLOAD))
 
     def test_restart_does_not_leave_old_hash_progress_running(self):
         identity = self.new_job()

@@ -103,7 +103,8 @@ class ResourceSearch:
             raise ResourceError("一次最多搜索 50 个资源站，请缩小选择范围")
         query = query.strip()
         for source in sources:
-            build_search_url(source, query)  # Validate before accepting a job.
+            if not self.sources.is_api_source(source):
+                build_search_url(source, query)  # Validate before accepting a job.
         with self.lock, self.db:
             jobs = self._all()
             if sum(j["status"] in {"queued", "running"} for j in jobs) >= 5:
@@ -168,6 +169,9 @@ class ResourceSearch:
         for source in job["config"]:
             if self.stop.is_set():
                 return
+            if self.sources.is_api_source(source):
+                self._search_api_source(identity, source, job["query"])
+                continue
             queue = deque([build_search_url(source, job["query"])])
             seen, found, errors = set(), set(), []
             pages = 0
@@ -230,6 +234,35 @@ class ResourceSearch:
                 j["error"] = "部分资源站读取失败，已保留可用结果" if j["status"] == "partial" else "资源站搜索失败，请查看各站错误" if j["status"] == "failed" else ""
             self._update(identity, finish_job)
 
+    def _search_api_source(self, identity, source, query):
+        """Search the site's public catalog without consuming account download quotas."""
+        try:
+            if self.stop.wait(self.sources.request_delay):
+                return
+            rows = self.sources.api_source_metadata(source)
+            needle = unicodedata.normalize("NFKC", query).casefold()
+            matched = [row for row in rows if needle in unicodedata.normalize("NFKC", " ".join(
+                row.get(key, "") for key in ("title", "description", "title_id", "option_label", "variant_label"))).casefold()]
+            if self.stop.is_set():
+                return
+            additions = [{"id": hashlib.sha256((source["id"] + "\0" + row["remote_id"]).encode()).hexdigest()[:32],
+                          "source_id": source["id"], "source_name": source["name"], "title": row["title"],
+                          "url": row["source_url"], "platform": row["platform"], "cover": "",
+                          "source_kind": "dabings", "source_remote_id": row["remote_id"],
+                          "metadata": row, "import_status": "idle"} for row in matched[:10000]]
+            def finish(j):
+                j["results"].extend(additions)
+                entry = next(s for s in j["sources"] if s["id"] == source["id"])
+                entry.update(status="partial" if len(matched) > 10000 else "completed",
+                             count=len(additions), pages_fetched=1,
+                             error="搜索结果超过安全上限，请用更具体的关键词" if len(matched) > 10000 else "")
+            self._update(identity, finish)
+        except Exception as exc:
+            def fail(j):
+                entry = next(s for s in j["sources"] if s["id"] == source["id"])
+                entry.update(status="failed", error=message(exc), count=0, pages_fetched=0)
+            self._update(identity, fail)
+
     def _import_worker(self):
         while not self.stop.is_set():
             self.import_wake.clear()
@@ -244,6 +277,11 @@ class ResourceSearch:
             update(import_status="importing")
             try:
                 source = self._source(result)
+                if self.sources.is_api_source(source):
+                    saved = self.sources.import_api_result(source["id"], result.get("metadata"))
+                    update(import_status="imported", import_error="", added_count=len(saved),
+                           cover=saved[0].get("cover", "") if saved else "")
+                    continue
                 if result.get("resource"):
                     saved = self.sources.save_imported_items(source["id"], [{
                         **result["resource"], "title": result["title"], "platform": result["platform"],

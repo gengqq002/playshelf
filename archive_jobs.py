@@ -170,15 +170,7 @@ class ArchiveJobs:
         return True
 
     def _md5_kind(self, item):
-        # Never infer an obfuscated value from its decoded 32-hex form. Older
-        # records without source metadata remain strict MD5 records.
-        if item.get("md5_encoding") == "baidu_obfuscated":
-            raw = item.get("md5_raw")
-            if (self.s.baidu_md5_encoding(raw) == "baidu_obfuscated"
-                    and self.s.normalize_baidu_md5(raw) == item.get("md5")):
-                return "baidu_obfuscated"
-            return "unavailable"
-        return "hex" if re.fullmatch(r"[0-9a-f]{32}", item.get("md5", "")) else "unavailable"
+        return self.s.stored_md5_kind(item)
 
     def _transfer_binary_identity(self):
         """Return the verified executable hash without reading CLI credentials."""
@@ -257,9 +249,18 @@ class ArchiveJobs:
                              retry_filter=self._transfer_precheck_retryable)
 
     def _cloud(self, job_id, index):
-        job = self.app._phase(job_id, "transferring_cloud")
+        job = self.app.db.get_job(job_id)
         volume = job["archive_files"][index]
-        destination = job["cloud_dir"] + "/vol-" + str(index + 1)
+        if job.get("source_kind") == "cloud_library":
+            return volume
+        if self.app._uses_fnos_share(job, "archive_" + str(index)):
+            return volume
+        if job.get("download_backend") == "fnos":
+            if not volume.get("cloud_file"):
+                raise self.s.StoreError("旧飞牛分卷任务缺少原云端文件记录，无法恢复", 409)
+            return volume["cloud_file"]
+        self.app._phase(job_id, "transferring_cloud")
+        destination = job["cloud_dir"] if job.get("cloud_layout") == "game" else job["cloud_dir"] + "/vol-" + str(index + 1)
         if not volume.get("cloud_attempted") or volume.get("cloud_submission_state") == "precheck_failed":
             self._submit_cloud_volume(job_id, index, destination)
         deadline = time.monotonic() + self.app.config.cloud_timeout
@@ -339,8 +340,8 @@ class ArchiveJobs:
                 self._progress(job_id, volume["name"])
                 last[0] = 0.0
             download_started[0] = True
-            self.app._download_transport(job_id, "archive_" + str(index), cloud, temporary, progress)
-        self.app._baidu_call(job_id, retry_key, f"下载第 {index + 1} 卷", download_once, kind="download")
+            return self.app._download_transport(job_id, "archive_" + str(index), cloud, temporary, progress)
+        cloud = self.app._baidu_call(job_id, retry_key, f"下载第 {index + 1} 卷", download_once, kind="download")
         self.app._phase(job_id, "verifying")
         self._paths(job, volume)
         identity = self.s.file_identity(temporary)
@@ -355,18 +356,22 @@ class ArchiveJobs:
         if final.exists() or final.is_symlink():
             raise self.s.StoreError("分卷目标出现未知文件，不会覆盖", 409)
         self.app._publish_hashed_file(job_id, temporary, final)
-        self._save_volume(job_id, index, download_complete=True, verified=not needs_crc, file_identity=identity,
+        self._save_volume(job_id, index, download_complete=True, cloud_file=cloud, cloud_verified=True,
+                          verified=not needs_crc, file_identity=identity,
                           local_md5=md5, md5_verified=md5 if not needs_crc else None, sha256=sha,
                           verification_method="pending_archive_crc" if needs_crc else "md5_sha256")
         self._progress(job_id)
 
-    def run(self, job_id):
+    def _manifest(self, job_id):
         job = self.app.db.get_job(job_id)
-        directory, final, _ = self.app.job_paths(job, create=True)
-        if job.get("download_verified"):
-            self.app._reuse_download(job, final, verify_content=(job["mode"] == "download"))
-            return final
-        if not all(v.get("download_complete") or v.get("verified") for v in job["archive_files"]):
+        cache = getattr(self.app._hash_runs, "archive_manifest", None)
+        if self.app._hash_cache_supported and cache and cache["job_id"] == job_id:
+            signatures = [(v["name"], self.s.file_signature(self._paths(job, v)[0])) for v in job["archive_files"]]
+            if signatures != cache["signatures"]:
+                raise self.s.StoreError("解压多包期间归档分卷发生变化，已保留文件", 409)
+            return cache["source"], cache["manifest"]
+        if job.get("source_kind") != "cloud_library" and job.get("download_backend") != "fnos" and not all(
+                v.get("download_complete") or v.get("verified") for v in job["archive_files"]):
             fresh = self.validate(job["share_url"], job["share_pwd"], job["archive_source"], job["archive_files"], job_id=job_id)
             # Older records discarded the encoding before persistence. Refresh
             # that provenance only from the same revalidated share identity;
@@ -436,6 +441,20 @@ class ArchiveJobs:
                 job = self.app.db.update(job_id, archive_files=current["archive_files"],
                     archive={**current["archive"], "verification_method": "archive_crc_sha256",
                              "verification_note": "已通过完整归档测试与本地 SHA-256 校验；百度编码值未作为文件 MD5"})
+        signatures = [(v["name"], self.s.file_signature(self._paths(job, v)[0])) for v in job["archive_files"]]
+        if self.app._hash_cache_supported and getattr(self.app._hash_runs, "job_id", None) == job_id:
+            self.app._hash_runs.archive_manifest = {"job_id": job_id, "source": source,
+                                                   "manifest": manifest, "signatures": signatures}
+        return source, manifest
+
+    def run(self, job_id):
+        job = self.app.db.get_job(job_id)
+        directory, final, _ = self.app.job_paths(job, create=True)
+        if job.get("download_verified"):
+            self.app._reuse_download(job, final, verify_content=(job["mode"] == "download"))
+            return final
+        source, manifest = self._manifest(job_id)
+        job = self.app.db.get_job(job_id)
         candidates = manifest["entries"]
         if not candidates:
             raise self.s.StoreError("压缩包内没有原始 PKG/FPKG；不处理嵌套压缩包、镜像或其他格式", 422)
@@ -486,7 +505,7 @@ class ArchiveJobs:
         self.app._publish_hashed_file(job_id, temporary, target)
         self.app.db.update(job_id, filename=filename, file={"name": filename, "size": candidate["size"], "fs_id": job["archive_source"]["fs_id"]},
                            local_path=str(target), sha256=result["sha256"], local_md5=result["md5"], file_identity=file_identity,
-                           download_verified=True, archive_password="", extraction_temp=None,
+                           download_verified=True, archive_password=job.get("archive_password", "") if job.get("package_bundle") else "", extraction_temp=None,
                            extraction={**extraction, "state": "completed", "bytes": candidate["size"], "percent": 100},
                            transfer={"bytes": 0, "total_bytes": candidate["size"], "percent": None})
         return target
@@ -513,7 +532,12 @@ class ArchiveJobs:
         directory, package, _ = self.app.job_paths(job)
         files = []
         if package.exists():
-            files.append(self.app._cleanup_file(package, lambda: self.app._reuse_download(job, package)))
+            files.append(self.app._cleanup_file(package, lambda: self.app._reuse_download(job, package), job, job))
+        for record in self.app.bundles.cleanup_records(job):
+            _, member, _ = self.app.job_paths(record)
+            if member != package and member.exists():
+                files.append(self.app._cleanup_file(member, lambda record=record, member=member:
+                    self.app._reuse_download(record, member), job, record))
         volumes = directory / "volumes"
         if volumes.is_symlink() or (volumes.exists() and not volumes.is_dir()):
             raise self.s.StoreError("分卷目录不安全，自动清理已停止", 409)
@@ -523,5 +547,5 @@ class ArchiveJobs:
                 raise self.s.StoreError("分卷文件路径不安全，自动清理已停止", 409)
             if final.exists():
                 files.append(self.app._cleanup_file(final, lambda volume=volume, final=final:
-                    self._reuse_volume(volume, final, cancel=self.app.stop_event)))
+                    self._reuse_volume(volume, final, cancel=self.app.stop_event), job, volume))
         return files

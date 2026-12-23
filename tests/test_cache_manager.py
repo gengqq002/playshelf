@@ -105,6 +105,78 @@ class CacheTests(unittest.TestCase):
         with self.assertRaises(server.StoreError):
             self.app.action(jobid, "install")
 
+    def skipped_base_files(self, receipts=None):
+        jobid, directory, final, temporary = self.failed_job_files(with_temporary=True)
+        self.app.db.update(jobid, phase="skipped", component_role="base", download_skipped=True,
+                           installation_verified=True, download_verified=False, download_backend="fnos",
+                           installation={"state": "existing_verified", "reused": True, "verdict": "reused"},
+                           fnos_downloads=receipts or {})
+        return jobid, directory, final, temporary
+
+    def test_skipped_base_preview_explains_residual_cleanup_and_preserves_history(self):
+        jobid, directory, final, temporary = self.skipped_base_files({
+            "first": {"submit_attempted": True, "phase": "handed_off"},
+            "second": {"submit_attempted": True, "phase": "paused", "pause_confirmed": True}})
+        before = self.app.db.get_job(jobid)
+        preview = self.app.cache.preview({"paths": [jobid]})
+        warnings = " ".join(preview["warnings"])
+        self.assertIn("已复用本体", warnings)
+        self.assertIn("残余缓存", warnings)
+        self.assertIn("保留任务记录", warnings)
+        self.assertNotIn("尚未安装成功", warnings)
+        self.assertNotIn("需要新建下载任务", warnings)
+        self.assertTrue(self.app.cache.clean(preview)["ok"])
+        self.assertFalse(directory.exists())
+        self.assertFalse(final.exists())
+        self.assertFalse(temporary.exists())
+        after = self.app.db.get_job(jobid)
+        self.assertEqual(after["phase"], "skipped")
+        self.assertEqual(after["installation"], before["installation"])
+        self.assertTrue(after["installation_verified"])
+        self.assertTrue(after["download_skipped"])
+        self.assertFalse(after["download_verified"])
+        self.assertTrue(after["cleaned_at"])
+        self.assertIsNone(after["cleanup_at"])
+
+    def test_skipped_base_unconfirmed_remote_writes_block_manual_cleanup(self):
+        jobid, directory, final, temporary = self.skipped_base_files()
+        for remote_phase in ("downloading", "pause_unknown", "paused", "stopped", "failed"):
+            self.app.db.update(jobid, fnos_downloads={
+                "single": {"submit_attempted": True, "phase": remote_phase, "pause_confirmed": False}})
+            with self.subTest(remote_phase=remote_phase):
+                with self.assertRaisesRegex(CacheError, "尚未确认停写"):
+                    self.app.cache.preview({"paths": [jobid]})
+                item = next(item for item in self.app.cache.list()["entries"] if item["job_id"] == jobid)
+                self.assertFalse(item["can_delete"])
+                self.assertTrue(final.exists())
+                self.assertTrue(temporary.exists())
+        self.assertTrue(directory.exists())
+        self.assertIsNone(self.app.db.get_job(jobid)["cleaned_at"])
+
+    def test_skipped_base_remote_stop_is_rechecked_at_confirm_time(self):
+        jobid, directory, final, temporary = self.skipped_base_files({
+            "single": {"submit_attempted": True, "phase": "paused", "pause_confirmed": True}})
+        preview = self.app.cache.preview({"paths": [jobid]})
+        changed = self.app.db.get_job(jobid)
+        changed["fnos_downloads"]["single"]["pause_confirmed"] = False
+        # Keep updated_at constant to ensure the final remote-state guard itself
+        # prevents deletion, independently of the preview revision check.
+        self.app.db.save_job(changed)
+        with self.assertRaisesRegex(CacheError, "尚未确认停写"):
+            self.app.cache.clean(preview)
+        self.assertTrue(directory.exists())
+        self.assertTrue(final.exists())
+        self.assertTrue(temporary.exists())
+
+    def test_mixed_skipped_and_failed_cleanup_keeps_both_explanations(self):
+        skipped, _, _, _ = self.skipped_base_files()
+        failed, _, _, _ = self.failed_job_files()
+        preview = self.app.cache.preview({"paths": [skipped, failed]})
+        warnings = " ".join(preview["warnings"])
+        self.assertIn("已复用本体", warnings)
+        self.assertIn("尚未安装成功", warnings)
+        self.assertEqual(self.app.db.get_job(failed)["phase"], "failed")
+
     def failed_job_files(self, with_package=True, with_temporary=False):
         jobid = self.job()
         job = self.app.db.get_job(jobid)

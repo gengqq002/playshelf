@@ -1,6 +1,7 @@
 """Bounded public resource discovery and local thumbnail cache.
 
-This module never logs into websites, follows share links, or downloads games.
+Automatic scans never unlock downloads, follow share links, or download games.
+Supported account sites keep authentication in a separate private session store.
 Constructing ResourceSources is offline. The service scheduler runs new-site and recurring scans.
 catalog_upsert receives ordinary catalog dictionaries and may preserve local edits.
 Pillow is used for safe thumbnail re-encoding; zxing-cpp is an optional QR decoder.
@@ -732,7 +733,8 @@ class ResourceSources:
     BATCH_PAGES = 10
     FRONTIER_SAFETY_LIMIT = 200000
 
-    def __init__(self, data_dir, catalog_upsert=None, fetcher=None, qr_decoder=None, request_delay=0.3):
+    def __init__(self, data_dir, catalog_upsert=None, fetcher=None, qr_decoder=None, request_delay=0.3,
+                 dabings_client=None):
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lock = threading.RLock()
@@ -755,10 +757,15 @@ class ResourceSources:
                 dirty INTEGER NOT NULL DEFAULT 0, content_hash TEXT, PRIMARY KEY(source_id,url)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS source_listing_hints(source_id TEXT NOT NULL,listing TEXT NOT NULL,
                 url TEXT NOT NULL,hint TEXT NOT NULL, PRIMARY KEY(source_id,listing,url)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS source_api_queue(run_id TEXT NOT NULL,remote_id TEXT NOT NULL,
+                body TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',
+                PRIMARY KEY(run_id,remote_id)) WITHOUT ROWID;
         """)
         self.db.commit()
         self.catalog_upsert = catalog_upsert
         self.fetcher = fetcher or PublicFetcher()
+        from site_dabings_adapter import DabingsClient
+        self.dabings = dabings_client or DabingsClient(self.data_dir / "source-auth")
         self.qr_decoder = qr_decoder or decode_qr
         self.cover_cache = CoverCache(self.data_dir / "covers")
         self.request_delay = request_delay
@@ -771,6 +778,7 @@ class ResourceSources:
         self.worker_lock = threading.Lock()
         self.collection_lock = threading.Lock()
         self.cover_lock = threading.Lock()
+        self.resolution_lock = threading.RLock()
         self.closed = False
         # Crawls are read-only and checkpointed. Recover unfinished requests as
         # pending; explicit user pauses/cancellations remain untouched.
@@ -841,7 +849,7 @@ class ResourceSources:
             raise ResourceError("采集记录不存在", 404)
         run = json.loads(row[0])
         counts = self._frontier_counts(run_id)
-        if counts["pages_discovered"]:
+        if counts["pages_discovered"] and not run.get("api_catalog"):
             run.update(counts)
             with self.lock:
                 run["items_found"] = run["items_saved"] = self.db.execute("SELECT COUNT(*) FROM source_run_items WHERE run_id=?", (run_id,)).fetchone()[0]
@@ -901,6 +909,180 @@ class ResourceSources:
             rows = self.db.execute("SELECT id FROM sources ORDER BY rowid").fetchall()
         return [self.get_source(row[0]) for row in rows]
 
+    @staticmethod
+    def is_api_source(source):
+        from site_dabings_adapter import supports_source
+        return supports_source(source)
+
+    def _account_source(self, source_id, *, enabled=False):
+        source = self.get_source(source_id)
+        if not self.is_api_source(source):
+            raise ResourceError("该资源站不支持账号登录", 400)
+        if enabled and not source["enabled"]:
+            raise ResourceError("资源站已停用，请启用后再试", 409)
+        return source
+
+    def _site_call(self, method, *args, **kwargs):
+        from site_dabings_adapter import DabingsError
+        try:
+            return getattr(self.dabings, method)(*args, **kwargs)
+        except DabingsError as exc:
+            error = ResourceError(str(exc), getattr(exc, "status", 502))
+            error.code = getattr(exc, "code", "")
+            error.status_code = error.status if error.status in {401, 403, 429} else None
+            raise error from None
+
+    def source_auth_status(self, source_id, check=False):
+        self._account_source(source_id)
+        if not isinstance(check, bool):
+            raise ResourceError("授权检查选项无效")
+        return self._site_call("auth_status", source_id, check=check)
+
+    def source_captcha(self, source_id):
+        self._account_source(source_id)
+        return self._site_call("captcha", source_id)
+
+    def login_source(self, source_id, data):
+        self._account_source(source_id)
+        if (not isinstance(data, dict)
+                or set(data) - {"username", "password", "captcha_id", "captcha"}):
+            raise ResourceError("登录字段无效")
+        return self._site_call("login", source_id, data.get("username"), data.get("password"),
+                               data.get("captcha_id"), data.get("captcha"))
+
+    def clear_source_auth(self, source_id):
+        self._account_source(source_id)
+        return self._site_call("clear_auth", source_id)
+
+    def _live_api_source(self, source):
+        current = self._account_source(source["id"], enabled=True)
+        if current["host"] != source["host"] or current["seed_urls"] != source["seed_urls"]:
+            raise ResourceError("资源站配置已变更，请重新操作", 409)
+        return current
+
+    def api_source_metadata(self, source):
+        """Read only the public metadata list; this must never resolve links."""
+        self._live_api_source(source)
+        rows = self._site_call("list_games", source)
+        if not isinstance(rows, list) or len(rows) > 50000:
+            raise ResourceError("资源站目录响应过大或格式无效", 502)
+        result = {}
+        for value in rows:
+            row = self._api_metadata(value, source)
+            result[row["remote_id"]] = row
+        self._live_api_source(source)
+        return list(result.values())
+
+    def _api_metadata(self, value, source):
+        """An allowlist keeps sessions, unlock data and arbitrary API fields out of caches."""
+        if not isinstance(value, dict):
+            raise ResourceError("资源站目录条目无效", 502)
+        identity = value.get("remote_id")
+        if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,2048}", identity):
+            raise ResourceError("资源站游戏标识无效", 502)
+        output = {"remote_id": identity,
+                  "source_url": canonical_url(value.get("source_url", source["seed_urls"][0]), source["host"])}
+        for key, maximum, default in (("title", 300, "未命名资源"), ("platform", 40, "PS5"),
+                                      ("description", 1200, ""), ("title_id", 40, ""),
+                                      ("option_label", 500, ""), ("format_hint", 40, "unknown"),
+                                      ("variant_label", 1000, "")):
+            text = value.get(key, default)
+            if not isinstance(text, str) or len(text) > maximum:
+                raise ResourceError("资源站目录文字字段无效", 502)
+            output[key] = text
+        if not output["variant_label"]:
+            output["variant_label"] = output["option_label"]
+        covers = value.get("cover_urls", [value["cover_url"]] if value.get("cover_url") else [])
+        if not isinstance(covers, list) or len(covers) > 5:
+            raise ResourceError("资源站封面字段无效", 502)
+        output["cover_urls"] = list(dict.fromkeys(canonical_url(url) for url in covers))
+        return output
+
+    @staticmethod
+    def _api_item_id(source_id, remote_id, link=""):
+        key = source_id + "\0dabings\0" + remote_id + ("\0" + link if link else "")
+        return "source-" + hashlib.sha256(key.encode()).hexdigest()[:24]
+
+    def _cached_api_item(self, source_id, remote_id):
+        with self.lock:
+            row = self.db.execute("SELECT body FROM source_items WHERE id=?",
+                                  (self._api_item_id(source_id, remote_id),)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def _save_api_metadata(self, source, value, run=None, resolved_links=None):
+        # Metadata refresh and explicit resolution can overlap. Hold the same
+        # lock so a slow cover fetch cannot restore an obsolete locked record.
+        with self.resolution_lock:
+            return self._save_api_metadata_locked(source, value, run, resolved_links)
+
+    def _save_api_metadata_locked(self, source, value, run=None, resolved_links=None):
+        source = self._live_api_source(source)
+        row = self._api_metadata(value, source)
+        old = self._cached_api_item(source["id"], row["remote_id"]) or {}
+        if resolved_links is None:
+            resolved_links = old.get("source_resolved_links", [])
+        links = []
+        for raw in resolved_links:
+            link = resource_link(raw.get("share_url"), password=raw.get("share_pwd"),
+                                 allow_direct=raw.get("provider") == "direct")
+            if link and link["share_url"] not in {x["share_url"] for x in links}:
+                links.append(link)
+        cover = self.cache_cover(row, run) if row["cover_urls"] else ""
+        if not cover:
+            cover = old.get("cover", "")
+        base = {key: value for key, value in row.items() if key not in {"remote_id", "cover_urls"}}
+        base.update(source_id=source["id"], source_name=source["name"], source_kind="dabings",
+                    source_resolve_kind="dabings", source_remote_id=row["remote_id"],
+                    source_resolve_required=not bool(links), file_verification_required=True,
+                    format_evidence_scope="variant", title_id_scope="variant",
+                    variant_title_id=row["title_id"], collected_at=now(), cover=cover)
+        output = []
+        for index, link in enumerate(links or [{"provider": "source", "share_url": "", "share_pwd": ""}]):
+            item = {**base, **link, "id": self._api_item_id(source["id"], row["remote_id"],
+                                                         link["share_url"] if index else "")}
+            if index == 0 and links:
+                item["source_resolved_links"] = links
+            self._live_api_source(source)
+            self._write("INSERT OR REPLACE INTO source_items VALUES (?,?,?)",
+                        (item["id"], source["id"], json.dumps(item, ensure_ascii=False)))
+            if self.catalog_upsert:
+                self.catalog_upsert(dict(item))
+            output.append(item)
+        return output
+
+    def import_api_result(self, source_id, metadata):
+        source = self._account_source(source_id, enabled=True)
+        return self._save_api_metadata(source, metadata)
+
+    def resolve_source_item(self, source_id, remote_id, allow_unlock=False):
+        # Two tabs must not consume a site's download allowance twice.
+        with self.resolution_lock:
+            return self._resolve_source_item(source_id, remote_id, allow_unlock)
+
+    def _resolve_source_item(self, source_id, remote_id, allow_unlock=False):
+        source = self._account_source(source_id, enabled=True)
+        if not isinstance(allow_unlock, bool):
+            raise ResourceError("获取下载链接选项无效")
+        if not isinstance(remote_id, str):
+            raise ResourceError("资源站游戏标识无效")
+        item = self._cached_api_item(source_id, remote_id)
+        if not item:
+            raise ResourceError("资源站资源不存在，请先同步或添加资源", 404)
+        metadata = {**item, "remote_id": remote_id, "cover_urls": []}
+        links = item.get("source_resolved_links")
+        if not links:
+            result = self._site_call("resolve", source_id, remote_id, allow_unlock=allow_unlock)
+            links = result.get("links") if isinstance(result, dict) else result
+            if not isinstance(links, list) or not 1 <= len(links) <= 30:
+                raise ResourceError("资源站未返回支持的下载链接", 422)
+            for link in links:
+                if not isinstance(link, dict) or not resource_link(
+                    link.get("share_url"), password=link.get("share_pwd"),
+                    allow_direct=link.get("provider") == "direct",
+                ):
+                    raise ResourceError("资源站返回的下载链接无效", 422)
+        return {"items": self._save_api_metadata(source, metadata, resolved_links=links)}
+
     def _configuration(self, data, previous=None):
         if not isinstance(data, dict) or set(data) - self.CONFIG_FIELDS:
             raise ResourceError("资源站配置字段无效")
@@ -920,6 +1102,8 @@ class ResourceSources:
             raise ResourceError("一个资源站的所有起始页面必须属于同一主机名")
         config["seed_urls"] = seeds
         config["host"] = hosts.pop()
+        if config["host"] == "dabings.cn" and not self.is_api_source(config):
+            raise ResourceError("大饼资源站目前支持 https://dabings.cn/download/ps5 入口")
         checked_int(config["max_pages"], "采集页数", 1, 5000)
         checked_int(config["max_depth"], "链接深度", 0, 100)
         if not isinstance(config["sync_mode"], str) or config["sync_mode"] not in {"limited", "full"}:
@@ -969,6 +1153,8 @@ class ResourceSources:
                     self.db.execute("DELETE FROM source_seen_pages WHERE source_id=?", (source_id,))
                     self.db.execute("DELETE FROM source_listing_hints WHERE source_id=?", (source_id,))
                     source.update(initial_full_pending=True, last_full_at=None, last_incremental_at=None)
+                    if self.is_api_source(old):
+                        self.dabings.clear_auth(source_id)
                 elif new_entries:
                     source["last_full_at"] = None
                     if config["enabled"] and config["sync_interval_hours"]:
@@ -979,12 +1165,14 @@ class ResourceSources:
 
     def delete_source(self, source_id):
         with self.lock:
-            self.get_source(source_id)
+            source = self.get_source(source_id)
             self._assert_idle(source_id)
             with self.db:
                 self.db.execute("DELETE FROM sources WHERE id=?", (source_id,))
                 self.db.execute("DELETE FROM source_seen_pages WHERE source_id=?", (source_id,))
                 self.db.execute("DELETE FROM source_listing_hints WHERE source_id=?", (source_id,))
+            if self.is_api_source(source):
+                self.dabings.clear_auth(source_id)
         return {"id": source_id, "deleted": True, "cache_retained": True}
 
     @staticmethod
@@ -1018,6 +1206,10 @@ class ResourceSources:
                        current_url="", elapsed_seconds=0, active_since=None, incomplete=False, stop_reason="",
                        control_revision=0,
                        source_snapshot={k: v for k, v in source.items() if k != "last_run"})
+            if self.is_api_source(source):
+                run.update(api_catalog=True, api_list_ready=False, items_examined=0, items_unchanged=0,
+                           resources_total=0, pages_discovered=1, pages_pending=1, pages_failed=0,
+                           pages_skipped=0)
             with self.db:
                 self._seed_frontier(run["id"], source)
                 self.db.execute("INSERT INTO source_runs VALUES (?,?,?,?)",
@@ -1394,10 +1586,96 @@ class ResourceSources:
     def _collect(self, source, run):
         try:
             with self.collection_lock:
-                self._collect_serial(source, run)
+                if self.is_api_source(source):
+                    self._collect_api_serial(source, run)
+                else:
+                    self._collect_serial(source, run)
         finally:
             if self.stop.is_set() and not self.worker:
                 self._close_db()
+
+    def _collect_api_serial(self, source, run):
+        """Checkpoint public API metadata; a scan never spends an unlock allowance."""
+        run = self._load_run(run["id"])
+        if run["status"] not in {"queued", "running"}:
+            return
+        source = run.get("source_snapshot") or source
+        run.update(api_catalog=True, status="running", phase="fetching", active_since=time.time(),
+                   started_at=run.get("started_at") or now(), current_url=source["seed_urls"][0])
+        self._save_run(run)
+        try:
+            self._live_api_source(source)
+            if not run.get("api_list_ready"):
+                if self.stop.wait(self.request_delay):
+                    raise _CrawlControl()
+                rows = self.api_source_metadata(source)
+                with self.lock, self.db:
+                    # A crash before api_list_ready was committed may leave an
+                    # unclaimed snapshot. Replace it as one unit on retry.
+                    self.db.execute("DELETE FROM source_api_queue WHERE run_id=?", (run["id"],))
+                    for row in rows:
+                        self.db.execute("INSERT OR IGNORE INTO source_api_queue VALUES (?,?,?,'pending')",
+                                        (run["id"], row["remote_id"], json.dumps(row, ensure_ascii=False)))
+                    self.db.execute("UPDATE source_frontier SET state='visited',error=NULL WHERE run_id=?", (run["id"],))
+                run.update(api_list_ready=True, pages_discovered=1, pages_attempted=1, pages_fetched=1,
+                           pages_pending=0, pages_failed=0, pages_skipped=0,
+                           resources_total=len(rows), resources_pending=len(rows), phase="processing")
+                self._save_run(run)
+            with self.lock:
+                pending = self.db.execute("SELECT remote_id,body FROM source_api_queue WHERE run_id=? AND state='pending' ORDER BY remote_id LIMIT ?",
+                                          (run["id"], self.BATCH_PAGES)).fetchall()
+            for remote_id, body in pending:
+                if self.stop.is_set() or self._load_run(run["id"])["status"] in {"paused", "cancelled"}:
+                    raise _CrawlControl()
+                row = json.loads(body)
+                key = "dabings:" + remote_id
+                fingerprint = hashlib.sha256(json.dumps(row, ensure_ascii=False, sort_keys=True,
+                                                         separators=(",", ":")).encode()).hexdigest()
+                with self.lock:
+                    previous = self.db.execute("SELECT content_hash FROM source_seen_pages WHERE source_id=? AND url=?",
+                                               (source["id"], key)).fetchone()
+                unchanged = run["mode"] == "incremental" and previous and previous[0] == fingerprint
+                run.update(phase="processing", current_title=row["title"])
+                if unchanged:
+                    run["items_unchanged"] = run.get("items_unchanged", 0) + 1
+                else:
+                    items = self._save_api_metadata(source, row, run)
+                    with self.lock, self.db:
+                        for item in items:
+                            self.db.execute("INSERT OR IGNORE INTO source_run_items VALUES (?,?)", (run["id"], item["id"]))
+                        self.db.execute("INSERT OR REPLACE INTO source_seen_pages VALUES (?,?,0,?)",
+                                        (source["id"], key, fingerprint))
+                with self.lock, self.db:
+                    self.db.execute("UPDATE source_api_queue SET state=? WHERE run_id=? AND remote_id=?",
+                                    ("unchanged" if unchanged else "saved", run["id"], remote_id))
+                    run["items_found"] = run["items_saved"] = self.db.execute(
+                        "SELECT COUNT(*) FROM source_run_items WHERE run_id=?", (run["id"],)).fetchone()[0]
+                    run["items_examined"] = self.db.execute(
+                        "SELECT COUNT(*) FROM source_api_queue WHERE run_id=? AND state!='pending'", (run["id"],)).fetchone()[0]
+                run["resources_pending"] = max(0, run["resources_total"] - run["items_examined"])
+                self._save_run(run)
+            if run["status"] == "running":
+                if run.get("resources_pending", 0):
+                    run.update(status="queued", phase="queued")
+                else:
+                    run.update(status="completed", phase="finished", incomplete=False, stop_reason="", current_title="")
+        except _CrawlControl:
+            if run["status"] == "running":
+                run.update(status="queued", phase="queued")
+        except Exception as exc:
+            run.update(status="paused", phase="paused", incomplete=True,
+                       stop_reason="资源站目录读取或入库失败，已保留进度；可恢复重试")
+            error = {"url": source["seed_urls"][0], "message": message(exc)}
+            if getattr(exc, "status_code", None):
+                error["status_code"] = exc.status_code
+            run["errors"] = (run.get("errors", []) + [error])[-100:]
+        finally:
+            if run.get("active_since"):
+                run["elapsed_seconds"] = run.get("elapsed_seconds", 0) + max(0, time.time() - run["active_since"])
+            run["active_since"] = None
+            if run["status"] in self.TERMINAL:
+                run["finished_at"] = now()
+            self._save_run(run)
 
     def _queue_links(self, source, run, current_url, depth, links):
         """Queue new or changed articles; dated lists stop at known content."""

@@ -1,6 +1,6 @@
 services:
   store:
-    image: ghcr.io/gengqq002/playshelf:${IMAGE_TAG:-0.2.0}
+    image: docker.io/gengqq002/playshelf:${IMAGE_TAG:-0.3.0}
     platform: linux/amd64
     init: true
     restart: unless-stopped

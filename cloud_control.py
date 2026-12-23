@@ -23,14 +23,18 @@ class CloudControl:
                                   env=self.settings.fnos_env())
 
     def _busy_jobs(self, channel):
-        terminal = {"completed", "failed", "cancelled", "interrupted", "ready_to_install"}
+        terminal = {"completed", "skipped", "failed", "cancelled", "interrupted", "ready_to_install"}
         for job in self.app.db.items("jobs"):
-            affected = channel == "bdpan" or job.get("download_backend", "bdpan") == channel
+            affected = job.get("download_backend", "bdpan") == channel
             if not affected:
                 continue
             # An unconfirmed remote stop remains unsafe even if locally terminal.
+            # Skipping a base is a local installation-plan decision, not a
+            # downloader result: require the same explicit stop/handoff evidence
+            # as use_installed_base, even if a receipt is labelled "paused".
+            settled = {"handed_off"} if job.get("phase") == "skipped" else {"paused", "stopped", "failed", "handed_off"}
             unresolved = any(r.get("submit_attempted") and r.get("pause_confirmed") is not True
-                and r.get("phase") not in {"paused", "stopped", "failed", "handed_off"}
+                and r.get("phase") not in settled
                 for r in (job.get("fnos_downloads") or {}).values())
             if unresolved or (job.get("phase") not in terminal and not job.get("download_verified")):
                 return True
@@ -55,15 +59,15 @@ class CloudControl:
     def job_guard(self, job=None):
         if job and (job.get("download_verified") or job.get("engine_job")):
             return  # Local installation/reconciliation needs no cloud account.
-        if self.busy():
+        channel = job.get("download_backend", "bdpan") if job else None
+        if self.busy(channel):
             raise CloudSettingsError("账号授权正在进行，请完成或取消后再创建或恢复下载", 409)
         if job and not job.get("download_verified") and not job.get("engine_job"):
             current = self.revisions()
             # Pre-Web-configuration jobs belong to the original account set.
             # Do not rewrite completed/history rows merely to migrate metadata.
             old = job.get("cloud_revisions", {"bdpan": 0, "fnos": 0})
-            channels = ("bdpan", "fnos") if job.get("download_backend") == "fnos" else ("bdpan",)
-            if any(old.get(c) != current[c] for c in channels):
+            if old.get(channel) != current[channel]:
                 raise CloudSettingsError("任务创建后网盘账号或连接已修改，不能混用旧下载记录；文件已保留，请重新选择资源创建任务", 409)
 
     def config(self):

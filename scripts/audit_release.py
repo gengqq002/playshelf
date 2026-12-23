@@ -29,10 +29,11 @@ ROOT_SOURCE = {
     ".dockerignore", ".env.example", ".gitattributes", ".gitignore", "Dockerfile",
     "compose.yaml", "compose.release.yaml", "README.md", "THIRD_PARTY_NOTICES.md", "LICENSE", "SECURITY.md",
     "archive_jobs.py", "archive_support.py", "cache_manager.py", "catalog_view.py",
-    "cloud_accounts.py", "cloud_authorization.py", "cloud_control.py", "cloud_settings.py",
+    "cloud_accounts.py", "cloud_authorization.py", "cloud_control.py", "cloud_library.py", "cloud_settings.py",
     "console_manager.py", "console_connection.py", "fnos_download.py", "fnos_store.py", "resource_search.py",
-    "resource_sources.py", "run.py", "server.py", "site_2468c_adapter.py",
-    "source_discovery.py", "qr_svg.py", "resource_links.py", "torrent_files.py",
+    "resource_sources.py", "run.py", "server.py", "site_2468c_adapter.py", "site_dabings_adapter.py",
+    "source_discovery.py", "qr_svg.py", "resource_links.py", "torrent_files.py", "package_integrity.py",
+    "install_plans.py", "component_installer.py", "package_bundles.py",
 }
 BLOCKED_COMPONENTS = {
     ".git", "state", "data", "downloads", "bdpan-config", "fnos-auth", "fnos-tools",
@@ -217,7 +218,7 @@ def allowed_source(path):
     if any(p.lower() in BLOCKED_COMPONENTS for p in parts):
         return False
     if len(parts) == 2 and parts[0] == "scripts":
-        return parts[1].endswith(".py")
+        return parts[1].endswith(".py") or parts[1] in {"playshelf_verify_fih.rs", "ps5upload-fused-verify.patch"}
     if len(parts) == 2 and parts[0] == "tests":
         return (parts[1].startswith("test_") and parts[1].endswith(".py")) or parts[1].endswith("_ui.cjs")
     if len(parts) == 2 and parts[0] == "docs":

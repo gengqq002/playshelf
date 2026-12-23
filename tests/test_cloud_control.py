@@ -23,7 +23,7 @@ class FakeAuth:
         self.closed = False
 
     def busy(self, channel=None):
-        return self.pending
+        return self.pending and (channel is None or not self.starts or self.starts[-1][0] == channel)
 
     def start(self, channel, **kwargs):
         self.starts.append((channel, kwargs))
@@ -82,18 +82,25 @@ class CloudControlTests(unittest.TestCase):
         second = self.new_job()
         self.assertEqual(self.app.db.get_job(second)["download_backend"], "fnos")
 
-    def test_queued_download_jobs_block_affected_account_and_connection_mutations(self):
+    def test_queued_fnos_download_locks_only_its_own_account_and_connection(self):
         identity = self.new_job()
         self.app.db.update(identity, download_backend="fnos")
-        with patch("cloud_authorization.CloudAuthorization") as authorize:
-            for channel in ("bdpan", "fnos"):
-                with self.subTest(channel=channel), self.assertRaises(CloudSettingsError) as error:
-                    self.app.cloud.start_auth({"channel": channel, "accepted": True})
-                self.assertEqual(error.exception.status, 409)
-            authorize.assert_not_called()
+        self.app.cloud.auth = FakeAuth()
+        with self.assertRaises(CloudSettingsError) as error:
+            self.app.cloud.start_auth({"channel": "fnos", "accepted": True})
+        self.assertEqual(error.exception.status, 409)
+        self.assertEqual(self.app.cloud.auth.starts, [])
         with self.assertRaises(CloudSettingsError):
             self.app.cloud.update({"fnos": {"address": "http://another.invalid:5666"}})
-        self.assertEqual(self.app.cloud.config()["locked_channels"], ["bdpan", "fnos"])
+        self.assertEqual(self.app.cloud.config()["locked_channels"], ["fnos"])
+        self.app.cloud.start_auth({"channel": "bdpan", "accepted": True})
+        self.assertEqual(self.app.cloud.revisions(), {"bdpan": 1, "fnos": 0})
+        self.app.cloud.job_guard(self.app.db.get_job(identity))
+        self.app.db.update(identity, phase="failed")
+        self.app.action(identity, "retry")
+        self.assertEqual(self.app.db.get_job(identity)["phase"], "queued")
+        with self.assertRaises(CloudSettingsError):
+            self.new_job()
 
     def test_cli_job_does_not_lock_an_unused_fnos_connection(self):
         self.new_job()
@@ -187,6 +194,58 @@ class CloudControlTests(unittest.TestCase):
         self.app.cloud.update({"fnos": {"address": "http://another.invalid:5666"}})
         with self.assertRaises(CloudSettingsError):
             self.app.action(identity, "retry")
+
+    def test_skipped_base_does_not_permanently_lock_cli_account_or_claim_download(self):
+        identity = self.new_job()
+        self.app.db.update(identity, phase="skipped", component_role="base", download_skipped=True,
+                           installation_verified=True, download_verified=False)
+        before = self.app.db.get_job(identity)
+        self.app.cloud.auth = FakeAuth()
+        self.assertEqual(self.app.cloud.config()["locked_channels"], [])
+        self.app.cloud.start_auth({"channel": "bdpan", "accepted": True})
+        self.assertEqual(len(self.app.cloud.auth.starts), 1)
+        self.assertEqual(self.app.db.get_job(identity), before)
+        self.assertFalse(self.app.db.get_job(identity)["download_verified"])
+
+    def test_skipped_fnos_base_with_confirmed_stop_allows_authorization(self):
+        self.fnos()
+        identity = self.new_job()
+        self.app.db.update(identity, phase="skipped", download_backend="fnos", download_verified=False,
+                           fnos_downloads={
+                               "first": {"submit_attempted": True, "phase": "handed_off"},
+                               "second": {"submit_attempted": True, "phase": "paused", "pause_confirmed": True}})
+        self.app.cloud.auth = FakeAuth()
+        self.assertFalse(self.app.cloud._busy_jobs("fnos"))
+        self.app.cloud.start_auth({"channel": "fnos", "accepted": True})
+        self.assertEqual(len(self.app.cloud.auth.starts), 1)
+
+    def test_skipped_base_with_uncertain_remote_write_still_locks_configuration(self):
+        identity = self.new_job()
+        self.app.db.update(identity, phase="skipped", download_backend="fnos", download_verified=False)
+        self.app.cloud.auth = FakeAuth()
+        for phase in ("submitted", "downloading", "pause_unknown", "paused", "stopped", "failed"):
+            self.app.db.update(identity, fnos_downloads={
+                "single": {"submit_attempted": True, "phase": phase, "pause_confirmed": False}})
+            with self.subTest(remote_phase=phase):
+                self.assertEqual(self.app.cloud.config()["locked_channels"], ["fnos"])
+                with self.assertRaises(CloudSettingsError):
+                    self.app.cloud.start_auth({"channel": "fnos", "accepted": True})
+                with self.assertRaises(CloudSettingsError):
+                    self.app.cloud.update({"fnos": {"address": "http://another.invalid:5666"}})
+                self.assertFalse(self.app.cloud._busy_jobs("bdpan"))
+        self.assertEqual(self.app.cloud.auth.starts, [])
+        self.assertEqual(self.app.cloud.revisions(), {"bdpan": 0, "fnos": 0})
+
+    def test_skipped_base_never_unlocks_another_queued_component_using_same_account(self):
+        first = self.new_job()
+        self.app.db.update(first, phase="skipped", download_verified=False)
+        second = self.new_job()
+        self.app.cloud.auth = FakeAuth()
+        with self.assertRaises(CloudSettingsError):
+            self.app.cloud.start_auth({"channel": "bdpan", "accepted": True})
+        self.assertEqual(self.app.cloud.config()["locked_channels"], ["bdpan"])
+        self.assertEqual(self.app.db.get_job(second)["phase"], "queued")
+        self.assertEqual(self.app.cloud.auth.starts, [])
 
     def test_auth_waits_for_job_creation_then_refuses_to_overwrite_that_jobs_account(self):
         entered, release = threading.Event(), threading.Event()

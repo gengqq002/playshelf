@@ -1,195 +1,880 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
-  <meta name="theme-color" content="#171d28">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#070b13">
   <title>PlayShelf · 私人游戏商店</title>
   <link rel="stylesheet" href="/styles.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
+  <!-- ===================== LOGIN SCREEN ===================== -->
   <div id="login-screen" class="login-screen">
-    <div class="login-brand" aria-hidden="true"><span class="brand-mark"><span></span><span></span><span></span></span> PlayShelf<span class="brand-sub">LOCAL GAME LIBRARY</span></div>
+    <div class="login-brand" aria-hidden="true">
+      <span class="brand-mark"><span></span><span></span><span></span></span>
+      <span class="login-brand-name">PlayShelf</span>
+      <span class="brand-sub">LOCAL GAME LIBRARY</span>
+    </div>
     <main class="login-panel">
-      <p class="eyebrow">属于你的游戏空间</p>
-      <h1>连接你的<br>私人商店<span class="blue-dot">.</span></h1>
-      <p class="login-intro">资源留在 NAS，游戏送到主机。<br>输入访问密钥，继续你的下一场冒险。</p>
+      <p class="eyebrow">YOUR PRIVATE PS5 LIBRARY</p>
+      <h1>连接你的<br>私人游戏商店<span class="blue-dot">.</span></h1>
+      <p class="login-intro">资源留在 NAS，游戏直达主机。<br>输入访问密钥，继续你的下一场冒险。</p>
       <form id="login-form">
         <label for="access-key">商店访问密钥</label>
-        <div class="key-field"><input id="access-key" name="access-key" type="password" autocomplete="current-password" placeholder="输入访问密钥" required><button id="toggle-key" type="button" class="text-button" aria-label="显示访问密钥">显示</button></div>
+        <div class="key-field">
+          <input id="access-key" name="access-key" type="password" autocomplete="current-password" placeholder="输入访问密钥" required>
+          <button id="toggle-key" type="button" class="text-button" aria-label="显示访问密钥">显示</button>
+        </div>
         <p id="login-error" class="field-error" role="alert" hidden></p>
         <button id="login-button" type="submit" class="button primary login-submit">进入商店 <span aria-hidden="true">↗</span></button>
       </form>
-      <div class="login-foot"><span class="status-dot good"></span>局域网中的私人游戏库<span>01 / PLAY</span></div>
+      <div class="login-foot">
+        <span class="status-dot good"></span>
+        <span>局域网中的私人游戏库</span>
+        <span class="mono">LOCAL FIRST</span>
+      </div>
     </main>
-    <div class="login-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><div class="orbit orbit-three"></div><span class="orbit-center">P<span>+</span></span><span class="art-label">KEEP YOUR NEXT<br>ADVENTURE CLOSE.</span></div>
+    <div class="login-art" aria-hidden="true">
+      <div class="orbit orbit-one"></div>
+      <div class="orbit orbit-two"></div>
+      <div class="orbit orbit-three"></div>
+      <span class="orbit-center">PS<span>+</span></span>
+      <span class="art-label">NAS → ENGINE → PLAYSTATION 5</span>
+    </div>
   </div>
 
+  <!-- ===================== APP SHELL ===================== -->
   <div id="app-shell" class="app-shell" hidden>
     <aside class="sidebar" aria-label="主导航">
-      <a class="brand" href="#library" data-page="library"><span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span><span>PlayShelf<small>你的私人游戏商店</small></span></a>
-      <p class="nav-caption">工作空间</p>
-      <nav class="nav-list">
-        <button class="nav-item active" data-page="library" aria-current="page"><span data-icon="library"></span><span>游戏资源库</span><span class="nav-index">01</span></button>
-        <button class="nav-item" data-page="console"><span data-icon="console"></span><span>主机游戏</span><span class="nav-index">02</span></button>
-        <button class="nav-item" data-page="jobs"><span data-icon="download"></span><span>下载任务</span><span id="nav-jobs-count" class="nav-count" hidden>0</span><span class="nav-index">03</span></button>
-        <button class="nav-item" data-page="sources"><span data-icon="globe"></span><span>资源站</span><span class="nav-index">04</span></button>
-        <button class="nav-item" data-page="storage"><span data-icon="storage"></span><span>存储管理</span><span class="nav-index">05</span></button>
-        <button class="nav-item" data-page="cloud"><span data-icon="cloud"></span><span>网盘管理</span><span class="nav-index">06</span></button>
-        <button class="nav-item" data-page="settings"><span data-icon="settings"></span><span>商店设置</span><span class="nav-index">07</span></button>
-      </nav>
-      <div class="sidebar-console"><div class="sidebar-console-top"><span data-icon="console"></span><span>PLAYSTATION 5</span></div><strong id="sidebar-console-state">正在连接主机</strong><span id="sidebar-console-address" class="mono">—</span><div class="console-line"><span id="sidebar-console-dot" class="status-dot"></span><span id="sidebar-console-detail">等待状态更新</span></div></div>
-      <div class="sidebar-bottom"><span class="local-tag"><span class="status-dot good"></span>LOCAL FIRST</span><button id="logout-button" class="logout-button" title="退出商店" aria-label="退出商店"><span data-icon="logout"></span></button></div>
+      <a class="brand" href="#library" data-page="library">
+        <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+        <span class="brand-text">PlayShelf<small>PS5 NAS 私人商店</small></span>
+      </a>
+
+      <div class="nav-group">
+        <p class="nav-caption">游玩与传输</p>
+        <nav class="nav-list">
+          <button class="nav-item active" data-page="library" aria-current="page"><span data-icon="library"></span><span>游戏资源库</span><span class="nav-index">01</span></button>
+          <button class="nav-item" data-page="console"><span data-icon="console"></span><span>主机游戏</span><span class="nav-index">02</span></button>
+          <button class="nav-item" data-page="jobs"><span data-icon="download"></span><span>下载任务</span><span id="nav-jobs-count" class="nav-count" hidden>0</span><span class="nav-index">03</span></button>
+        </nav>
+      </div>
+
+      <div class="nav-group">
+        <p class="nav-caption">系统与配置</p>
+        <nav class="nav-list">
+          <button class="nav-item" data-page="sources"><span data-icon="globe"></span><span>资源站</span><span class="nav-index">04</span></button>
+          <button class="nav-item" data-page="storage"><span data-icon="storage"></span><span>存储管理</span><span class="nav-index">05</span></button>
+          <button class="nav-item" data-page="cloud"><span data-icon="cloud"></span><span>网盘管理</span><span class="nav-index">06</span></button>
+          <button class="nav-item" data-page="settings"><span data-icon="settings"></span><span>商店设置</span><span class="nav-index">07</span></button>
+        </nav>
+      </div>
+
+      <button type="button" id="sidebar-console-card" class="sidebar-console" title="点击管理或连接 PS5 主机">
+        <div class="sidebar-console-top">
+          <span class="sidebar-console-brand"><span id="sidebar-console-dot" class="status-dot"></span><span>PLAYSTATION 5</span></span>
+          <span data-icon="chevron-right"></span>
+        </div>
+        <strong id="sidebar-console-state">正在连接主机</strong>
+        <span id="sidebar-console-address" class="mono">—</span>
+        <div class="console-line"><span id="sidebar-console-detail">等待状态更新</span></div>
+      </button>
+
+      <div class="sidebar-bottom">
+        <button id="theme-toggle-button" type="button" class="theme-toggle" title="切换暗夜主机 / 陶瓷浅色主题">
+          <span id="theme-toggle-icon" data-icon="moon"></span>
+          <span id="theme-toggle-label">暗夜主机</span>
+        </button>
+        <button id="logout-button" type="button" class="logout-button" title="退出商店" aria-label="退出商店"><span data-icon="logout"></span></button>
+      </div>
     </aside>
 
     <div class="workspace">
-      <header class="topbar"><div class="breadcrumb"><span>工作空间</span><span aria-hidden="true">/</span><strong id="current-page-name">游戏资源库</strong></div><div class="topbar-status"><span id="nas-status" class="connection-pill"><span class="status-dot"></span><span>NAS 连接中</span></span><span class="status-divider"></span><span id="ps5-status" class="connection-pill"><span class="status-dot"></span><span>PS5 连接中</span></span><button id="refresh-button" class="icon-button" aria-label="刷新状态" title="刷新状态"><span data-icon="refresh"></span></button></div></header>
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="breadcrumb">
+            <span>PlayShelf</span>
+            <span aria-hidden="true">/</span>
+            <strong id="current-page-name">游戏资源库</strong>
+          </div>
+          <label class="search-field global-search">
+            <span data-icon="search"></span>
+            <span class="sr-only">搜索游戏</span>
+            <input id="catalog-search" type="search" placeholder="搜索名称、Title ID 或分享地址…" autocomplete="off">
+            <span class="search-hint" aria-hidden="true">/</span>
+          </label>
+        </div>
+        <div class="topbar-status">
+          <button type="button" id="nas-status" class="connection-pill" data-page="storage" title="前往存储管理"><span class="status-dot"></span><span>NAS 连接中</span></button>
+          <button type="button" id="ps5-status" class="connection-pill" title="打开 PS5 连接向导"><span class="status-dot"></span><span>PS5 连接中</span></button>
+          <button id="refresh-button" type="button" class="icon-button" aria-label="刷新状态" title="刷新状态"><span data-icon="refresh"></span></button>
+        </div>
+      </header>
+
       <main id="main-content" tabindex="-1">
         <div id="connection-error" class="notice error-notice" role="alert" hidden></div>
+
+        <!-- ===================== PAGE 1: LIBRARY ===================== -->
         <section id="page-library" class="page page-library" aria-labelledby="library-heading">
-          <div class="page-heading"><div><p class="eyebrow">YOUR PRIVATE COLLECTION</p><h1 id="library-heading">游戏资源库<span class="heading-dot">.</span></h1><p class="page-description">按游戏查看安装包、网盘分享和下载链接。已安装的游戏可在“主机游戏”查看。</p></div><div class="page-heading-actions"><button id="remote-search-button" type="button" class="button secondary"><span data-icon="search"></span>搜索资源站</button><button id="add-resource-button" class="button primary"><span data-icon="plus"></span>添加资源</button></div></div>
-          <div class="library-overview"><div class="overview-intro"><span class="overview-icon" data-icon="console"></span><div><strong>从资源到主机，一处完成</strong><p>每款游戏集中展示，选择版本与安装格式后下载。</p></div></div><div class="overview-meta"><span>NAS 可用空间</span><strong id="library-free-space" class="mono">—</strong></div><div class="overview-meta"><span>游戏数量</span><strong id="library-resource-count" class="mono">—</strong></div></div>
-          <div class="library-toolbar"><div id="platform-filters" class="segmented" role="group" aria-label="筛选游戏平台"><button class="selected" type="button" data-platform="all" aria-pressed="true">全部游戏</button><button type="button" data-platform="PS5" aria-pressed="false">PS5</button><button type="button" data-platform="PS4" aria-pressed="false">PS4</button></div><label class="search-field"><span data-icon="search"></span><span class="sr-only">搜索游戏</span><input id="catalog-search" type="search" placeholder="搜索游戏或编号" autocomplete="off"><span class="search-hint" aria-hidden="true">⌕</span></label></div>
-          <div class="catalog-format-toolbar"><div class="segmented format-filters" role="group" aria-label="筛选安装格式"><button type="button" class="selected" data-format="all" aria-pressed="true">全部安装格式</button><button type="button" data-format="PKG" aria-pressed="false"><span class="format-dot pkg"></span>PKG</button><button type="button" data-format="FPKG" aria-pressed="false"><span class="format-dot fpkg"></span>FPKG</button></div><label class="checkbox-label"><input id="catalog-show-unknown" type="checkbox"><span>显示格式待确认的资源</span></label></div>
-          <p id="catalog-format-note" class="catalog-format-note">默认只显示标注为 PKG / FPKG 的安装入口。</p>
-          <div class="section-meta"><span id="catalog-result-count">正在载入资源</span><span>同款游戏合并展示</span></div>
-          <div id="catalog-grid" class="catalog-grid" aria-live="polite"></div>
-          <nav id="catalog-pagination" class="catalog-pagination" aria-label="资源库分页" hidden><button id="catalog-prev" type="button" class="button secondary">上一页</button><span id="catalog-page-label"></span><button id="catalog-next" type="button" class="button secondary">下一页</button></nav>
-          <div class="library-note"><span data-icon="info"></span><p>格式徽标依据来源标注；实际文件仍需在网盘中确认。压缩包下载后只提取 PKG / FPKG，其他内容不用于安装。</p></div>
+          <div class="page-heading">
+            <div class="page-heading-title">
+              <h1 id="library-heading">游戏资源库</h1>
+              <div class="segmented library-category" role="group" aria-label="资源来源">
+                <button type="button" class="selected" data-library-category="sites" aria-pressed="true">资源站资源</button>
+                <button type="button" data-library-category="cloud" aria-pressed="false">我的网盘 · PS5</button>
+              </div>
+            </div>
+            <div class="page-heading-actions">
+              <button id="remote-search-button" type="button" class="button secondary"><span data-icon="search"></span>搜索资源站</button>
+              <button id="add-resource-button" type="button" class="button primary"><span data-icon="plus"></span>添加资源</button>
+            </div>
+          </div>
+
+          <div id="library-sites">
+            <div class="library-filter-bar">
+              <div class="library-filter-left">
+                <div id="platform-filters" class="segmented" role="group" aria-label="筛选游戏平台">
+                  <button class="selected" type="button" data-platform="all" aria-pressed="true">全部</button>
+                  <button type="button" data-platform="PS5" aria-pressed="false">PS5</button>
+                  <button type="button" data-platform="PS4" aria-pressed="false">PS4</button>
+                </div>
+                <div class="segmented format-filters" role="group" aria-label="筛选安装格式">
+                  <button type="button" class="selected" data-format="all" aria-pressed="true">全部格式</button>
+                  <button type="button" data-format="PKG" aria-pressed="false"><span class="format-dot pkg"></span>PKG</button>
+                  <button type="button" data-format="FPKG" aria-pressed="false"><span class="format-dot fpkg"></span>FPKG</button>
+                </div>
+                <label class="checkbox-label filter-chip">
+                  <input id="catalog-show-unknown" type="checkbox">
+                  <span>显示格式待确认的资源</span>
+                </label>
+              </div>
+              <div class="library-filter-right">
+                <span class="filter-stat">NAS 可用 <strong id="library-free-space" class="mono">—</strong></span>
+                <span class="filter-divider" aria-hidden="true"></span>
+                <span class="filter-stat"><span id="library-resource-count" class="sr-only">—</span><span id="catalog-result-count">正在载入资源</span></span>
+              </div>
+            </div>
+
+            <div id="catalog-filter-feedback" class="catalog-filter-feedback" role="status" aria-live="polite" hidden></div>
+            <p id="catalog-format-note" class="catalog-format-note">显示 PKG / FPKG 安装入口及手动添加的待确认资源。</p>
+
+            <div id="catalog-grid" class="catalog-grid" aria-live="polite"></div>
+
+            <nav id="catalog-pagination" class="catalog-pagination" aria-label="资源库分页" hidden>
+              <button id="catalog-prev" type="button" class="button secondary">上一页</button>
+              <span id="catalog-page-label"></span>
+              <button id="catalog-next" type="button" class="button secondary">下一页</button>
+            </nav>
+
+            <div class="library-note">
+              <span data-icon="info"></span>
+              <p>格式徽标依据来源标注；实际文件仍需在网盘中确认。压缩包下载后只提取 PKG / FPKG，其他内容不用于安装。</p>
+            </div>
+          </div>
+
+          <section id="library-cloud" class="cloud-library-panel" aria-label="我的网盘 PS5 文件" hidden>
+            <div class="cloud-library-heading">
+              <div>
+                <h2>我的网盘文件</h2>
+                <p id="cloud-library-root">选择已授权的账号，浏览其 PS5 文件夹。</p>
+              </div>
+              <div class="cloud-library-controls">
+                <label class="sr-only" for="cloud-library-channel">网盘账号</label>
+                <select id="cloud-library-channel" class="sr-only" tabindex="-1" aria-hidden="true">
+                  <option value="bdpan">百度 CLI 账号</option>
+                  <option value="fnos">飞牛百度账号</option>
+                </select>
+                <button id="cloud-library-refresh" type="button" class="button secondary"><span data-icon="refresh"></span>刷新</button>
+              </div>
+            </div>
+            <div class="cloud-library-channels" role="group" aria-label="切换网盘账号">
+              <button id="cloud-channel-fnos" type="button" class="cloud-channel-tab" aria-pressed="false">
+                <span class="cloud-channel-tab-head">
+                  <strong>飞牛百度账号</strong>
+                  <span id="cloud-channel-fnos-user" class="tag">读取根目录</span>
+                </span>
+                <span class="cloud-channel-tab-path mono">/PS5</span>
+              </button>
+              <button id="cloud-channel-bdpan" type="button" class="cloud-channel-tab" aria-pressed="false">
+                <span class="cloud-channel-tab-head">
+                  <strong>百度 CLI 账号</strong>
+                  <span id="cloud-channel-bdpan-user" class="tag">应用专用目录</span>
+                </span>
+                <span class="cloud-channel-tab-path mono">/我的应用数据/bdpan/PS5</span>
+              </button>
+            </div>
+            <div id="cloud-library-path-tip" class="cloud-library-path-tip" hidden>
+              <span data-icon="info"></span>
+              <p id="cloud-library-path-tip-text"></p>
+            </div>
+            <nav id="cloud-library-breadcrumbs" class="file-breadcrumbs" aria-label="网盘文件夹路径"></nav>
+            <div class="file-list-heading"><span>文件名称</span><span>大小</span></div>
+            <div id="cloud-library-files" class="file-list" aria-live="polite"></div>
+            <nav id="cloud-library-pages" class="file-pagination" aria-label="网盘目录分页" hidden>
+              <button id="cloud-library-prev" type="button" class="button text-button">上一页</button>
+              <span id="cloud-library-page-label"></span>
+              <button id="cloud-library-next" type="button" class="button text-button">下一页</button>
+            </nav>
+          </section>
         </section>
 
+        <!-- ===================== PAGE 2: DOWNLOAD JOBS ===================== -->
         <section id="page-jobs" class="page" aria-labelledby="jobs-heading" hidden>
-          <div class="page-heading"><div><p class="eyebrow">DOWNLOAD & INSTALL</p><h1 id="jobs-heading">下载任务<span class="heading-dot">.</span></h1><p class="page-description">从百度网盘到 NAS，再到你的 PS5。每一步都有迹可循。</p></div><span id="jobs-live-status" class="live-indicator"><span class="status-dot"></span>正在读取任务…</span></div>
-          <p id="jobs-sync-error" class="notice error-notice" role="status" hidden></p><div id="job-summary" class="job-summary"><div><span>进行中</span><strong id="jobs-active-count">—</strong></div><div><span>已完成</span><strong id="jobs-completed-count">—</strong></div><div><span>需要处理</span><strong id="jobs-attention-count">—</strong></div></div>
-          <div class="jobs-toolbar"><div id="job-filters" class="segmented" role="group" aria-label="筛选任务"><button type="button" class="selected" data-job-filter="all" aria-pressed="true">全部任务</button><button type="button" data-job-filter="active" aria-pressed="false">进行中</button><button type="button" data-job-filter="done" aria-pressed="false">已结束</button></div><span class="subtle">安装阶段显示主机返回的状态</span></div>
+          <div class="page-heading">
+            <div>
+              <h1 id="jobs-heading">下载任务</h1>
+              <p class="page-description">从网盘到 NAS，再直达你的 PS5。关闭浏览器后后台容器仍持续执行。</p>
+            </div>
+            <span id="jobs-live-status" class="live-indicator"><span class="status-dot"></span>正在读取任务…</span>
+          </div>
+          <p id="jobs-sync-error" class="notice error-notice" role="status" hidden></p>
+
+          <div id="job-summary" class="job-summary">
+            <button type="button" class="job-summary-card" data-job-summary-filter="active">
+              <span><span class="status-dot good pulse"></span>进行中</span>
+              <strong id="jobs-active-count">—</strong>
+            </button>
+            <button type="button" class="job-summary-card" data-job-summary-filter="done">
+              <span><span class="status-dot good"></span>已完成</span>
+              <strong id="jobs-completed-count">—</strong>
+            </button>
+            <button type="button" class="job-summary-card" data-job-summary-filter="attention">
+              <span><span class="status-dot warn"></span>需要处理</span>
+              <strong id="jobs-attention-count">—</strong>
+            </button>
+          </div>
+
+          <div class="jobs-toolbar">
+            <div id="job-filters" class="segmented" role="group" aria-label="筛选任务">
+              <button type="button" class="selected" data-job-filter="all" aria-pressed="true">全部任务</button>
+              <button type="button" data-job-filter="active" aria-pressed="false">进行中</button>
+              <button type="button" data-job-filter="attention" aria-pressed="false">需要处理</button>
+              <button type="button" data-job-filter="done" aria-pressed="false">已结束</button>
+            </div>
+            <span class="subtle">安装阶段以主机返回与核验结果为准</span>
+          </div>
           <div id="job-list" class="job-list" aria-live="polite"></div>
         </section>
 
+        <!-- ===================== PAGE 3: CONSOLE GAMES ===================== -->
         <section id="page-console" class="page" aria-labelledby="console-heading" hidden>
-          <div class="page-heading"><div><p class="eyebrow">ON YOUR PLAYSTATION</p><h1 id="console-heading">主机游戏<span class="heading-dot">.</span></h1><p class="page-description">读取 PS5 上的游戏条目与安装包，也包含从其他工具传入的内容。</p></div><div class="console-heading-actions"><button id="console-connect-button" type="button" class="button primary"><span data-icon="console"></span>连接 PS5</button><button id="console-refresh-button" class="button secondary"><span data-icon="refresh"></span>刷新主机</button></div></div>
+          <div class="page-heading">
+            <div>
+              <h1 id="console-heading">主机游戏</h1>
+              <p class="page-description">读取 PS5 上的游戏条目与存储容量，也包含从其他工具传入的内容。</p>
+            </div>
+            <div class="console-heading-actions">
+              <button id="console-connect-button" type="button" class="button primary"><span data-icon="console"></span>连接 PS5</button>
+              <button id="console-refresh-button" type="button" class="button secondary"><span data-icon="refresh"></span>刷新主机</button>
+            </div>
+          </div>
           <div id="console-page-error" class="notice error-notice" role="alert" hidden></div>
-          <div id="console-device-summary" class="device-summary"><div class="device-identity"><span class="device-icon" data-icon="console"></span><div><span class="eyebrow">PLAYSTATION 5</span><h2 id="device-console-address">等待连接主机</h2><p id="device-console-detail">正在读取主机状态</p></div></div><div id="device-facts" class="device-facts"></div></div>
+
+          <div id="console-device-summary" class="device-summary">
+            <div class="device-identity">
+              <span class="device-icon" data-icon="console"></span>
+              <div>
+                <span class="eyebrow">PLAYSTATION 5</span>
+                <h2 id="device-console-address">等待连接主机</h2>
+                <p id="device-console-detail">正在读取主机状态</p>
+              </div>
+            </div>
+            <div id="device-facts" class="device-facts"></div>
+          </div>
+
           <div id="console-volumes" class="volume-grid" aria-label="主机存储卷"></div>
-          <div class="list-section-heading"><div><h2>已安装游戏</h2><p id="installed-count">正在读取主机游戏列表</p></div><label class="search-field"><span data-icon="search"></span><span class="sr-only">搜索已安装游戏</span><input id="installed-search" type="search" placeholder="搜索名称或 Title ID" autocomplete="off"></label></div>
-          <div id="installed-note" class="inventory-note" hidden></div><div id="installed-grid" class="installed-grid" aria-live="polite"></div>
+
+          <div class="list-section-heading">
+            <div>
+              <h2>已安装游戏</h2>
+              <p id="installed-count">正在读取主机游戏列表</p>
+            </div>
+            <label class="search-field">
+              <span data-icon="search"></span>
+              <span class="sr-only">搜索已安装游戏</span>
+              <input id="installed-search" type="search" placeholder="搜索名称或 Title ID" autocomplete="off">
+            </label>
+          </div>
+          <div id="installed-note" class="inventory-note" hidden></div>
+          <div id="installed-grid" class="installed-grid" aria-live="polite"></div>
         </section>
 
+        <!-- ===================== PAGE 4: SOURCES ===================== -->
         <section id="page-sources" class="page" aria-labelledby="sources-heading" hidden>
-          <div class="page-heading"><div><p class="eyebrow">CONNECT YOUR SOURCES</p><h1 id="sources-heading">资源站<span class="heading-dot">.</span></h1><p class="page-description">配置资源站，共享链接、磁力和种子会随游戏资料一起入库。</p></div><button id="add-source-button" class="button primary"><span data-icon="plus"></span>配置资源站</button></div>
+          <div class="page-heading">
+            <div>
+              <h1 id="sources-heading">资源站</h1>
+              <p class="page-description">配置资源站，共享链接、磁力和种子会随游戏资料与封面一起缓存在 NAS。</p>
+            </div>
+            <button id="add-source-button" type="button" class="button primary"><span data-icon="plus"></span>配置资源站</button>
+          </div>
           <div id="sources-page-error" class="notice error-notice" role="alert" hidden></div>
-          <div class="source-explainer"><span data-icon="globe"></span><div><strong>先同步目录，再选择下载</strong><p>首次扫描整站，之后按计划检查更新。游戏资料和封面缓存在 NAS。</p></div><button type="button" class="button text-button" data-page="library">查看资源库<span data-icon="arrow-right"></span></button></div>
+          <div class="source-explainer">
+            <span data-icon="globe"></span>
+            <div>
+              <strong>先同步目录，再选择下载</strong>
+              <p>首次扫描整站，之后按计划增量检查更新。游戏资料和封面缓存在 NAS。</p>
+            </div>
+            <button type="button" class="button secondary" data-page="library">查看资源库<span data-icon="arrow-right"></span></button>
+          </div>
           <div id="source-list" class="source-list" aria-live="polite"></div>
         </section>
 
+        <!-- ===================== PAGE 5: STORAGE ===================== -->
         <section id="page-storage" class="page" aria-labelledby="storage-heading" hidden>
-          <div class="page-heading"><div><p class="eyebrow">ROOM FOR WHAT'S NEXT</p><h1 id="storage-heading">存储管理<span class="heading-dot">.</span></h1><p class="page-description">查看 NAS 下载缓存与 PS5 文件。清理前会先列出具体对象和影响。</p></div><button id="storage-refresh-button" class="button secondary"><span data-icon="refresh"></span>刷新目录</button></div>
-          <div id="storage-tabs" class="segmented storage-tabs" role="group" aria-label="选择存储设备"><button type="button" class="selected" data-storage-tab="nas" aria-pressed="true">NAS 下载缓存</button><button type="button" data-storage-tab="ps5" aria-pressed="false">PS5 文件</button></div>
+          <div class="page-heading">
+            <div class="page-heading-title">
+              <h1 id="storage-heading">存储管理</h1>
+              <div id="storage-tabs" class="segmented storage-tabs" role="group" aria-label="选择存储设备">
+                <button type="button" class="selected" data-storage-tab="nas" aria-pressed="true">NAS 下载缓存</button>
+                <button type="button" data-storage-tab="ps5" aria-pressed="false">PS5 文件</button>
+              </div>
+            </div>
+            <button id="storage-refresh-button" type="button" class="button secondary"><span data-icon="refresh"></span>刷新目录</button>
+          </div>
           <div id="storage-page-error" class="notice error-notice" role="alert" hidden></div>
           <div id="storage-summary" class="storage-summary"></div>
           <div id="storage-ps5-volumes" class="volume-grid" aria-label="PS5 存储容量" aria-live="polite" hidden></div>
-          <div id="nas-cache-options" class="cache-options"><div><strong>缓存保留策略</strong><p id="cache-retention-summary">成功安装后按商店设置保留文件。</p></div><button type="button" class="button secondary" data-page="settings">调整设置<span data-icon="arrow-right"></span></button></div>
-          <div id="ps5-file-options" class="file-path-options" hidden><label for="ps5-file-path">主机目录</label><form id="ps5-file-path-form"><input id="ps5-file-path" type="text" value="/data" placeholder="例如 /data" autocomplete="off"><button class="button secondary" type="submit">打开目录<span data-icon="arrow-right"></span></button></form><div id="ps5-root-shortcuts" class="root-shortcuts"></div></div>
-          <div class="file-manager"><div class="file-manager-toolbar"><nav id="storage-breadcrumbs" class="file-breadcrumbs" aria-label="存储目录路径"></nav><span id="storage-item-count"></span></div><div class="storage-table-head"><label><input id="storage-select-all" type="checkbox" aria-label="全选当前目录中可清理项目"><span>文件名称</span></label><span>大小</span><span>状态</span></div><div id="storage-file-list" class="storage-file-list" aria-live="polite"></div><div id="storage-load-more" class="storage-load-more" hidden><button id="storage-more-button" type="button" class="button secondary">加载更多文件</button></div><div class="storage-selection-bar"><span id="storage-selected-count">未选择清理项目</span><button id="storage-clean-button" class="button danger" disabled><span data-icon="trash"></span>预览清理</button></div></div>
+          <div id="nas-cache-options" class="cache-options">
+            <div>
+              <strong>缓存保留策略</strong>
+              <p id="cache-retention-summary">成功安装后按商店设置保留文件。</p>
+            </div>
+            <button type="button" class="button secondary" data-page="settings">调整设置<span data-icon="arrow-right"></span></button>
+          </div>
+          <div id="ps5-file-options" class="file-path-options" hidden>
+            <label for="ps5-file-path">主机目录</label>
+            <form id="ps5-file-path-form">
+              <input id="ps5-file-path" type="text" value="/data" placeholder="例如 /data" autocomplete="off">
+              <button class="button secondary" type="submit">打开目录<span data-icon="arrow-right"></span></button>
+            </form>
+            <div id="ps5-root-shortcuts" class="root-shortcuts"></div>
+          </div>
+          <div class="file-manager">
+            <div class="file-manager-toolbar">
+              <nav id="storage-breadcrumbs" class="file-breadcrumbs" aria-label="存储目录路径"></nav>
+              <span id="storage-item-count"></span>
+            </div>
+            <div class="storage-table-head">
+              <label><input id="storage-select-all" type="checkbox" aria-label="全选当前目录中可清理项目"><span>文件名称</span></label>
+              <span>大小</span>
+              <span>状态</span>
+            </div>
+            <div id="storage-file-list" class="storage-file-list" aria-live="polite"></div>
+            <div id="storage-load-more" class="storage-load-more" hidden>
+              <button id="storage-more-button" type="button" class="button secondary">加载更多文件</button>
+            </div>
+            <div class="storage-selection-bar">
+              <span id="storage-selected-count">未选择清理项目</span>
+              <button id="storage-clean-button" type="button" class="button danger" disabled><span data-icon="trash"></span>预览清理</button>
+            </div>
+          </div>
           <p id="storage-footnote" class="storage-footnote">不会自动删除正在使用的文件。清理操作以预览结果为准。</p>
         </section>
 
+        <!-- ===================== PAGE 6: CLOUD ===================== -->
         <section id="page-cloud" class="page" aria-labelledby="cloud-heading" hidden>
-          <div class="page-heading"><div><p class="eyebrow">YOUR CLOUD CONNECTION</p><h1 id="cloud-heading">网盘管理<span class="heading-dot">.</span></h1><p class="page-description">连接你自己的网盘账号，选择将文件下载到 NAS 的方式。</p></div><button id="cloud-check-button" type="button" class="button primary"><span data-icon="refresh"></span>立即检测</button></div>
+          <div class="page-heading">
+            <div>
+              <h1 id="cloud-heading">网盘管理</h1>
+              <p class="page-description">连接你自己的网盘账号，选择将文件下载到 NAS 的方式。</p>
+            </div>
+            <button id="cloud-check-button" type="button" class="button primary"><span data-icon="refresh"></span>立即检测</button>
+          </div>
           <div id="cloud-page-error" class="notice error-notice" role="alert" hidden></div>
           <div id="cloud-config-error" class="notice error-notice" role="alert" hidden></div>
           <p id="cloud-busy-note" class="notice cloud-busy-note" hidden>当前有任务正在使用网盘配置，请等待任务结束后再修改或授权。</p>
+
           <div class="cloud-layout">
             <article class="cloud-account-card" aria-labelledby="cloud-provider-name">
-              <div class="cloud-account-header"><span class="cloud-provider-icon" data-icon="cloud"></span><div><p class="eyebrow">YOUR BAIDU ACCOUNT</p><h2 id="cloud-provider-name">百度网盘</h2></div><span id="cloud-auth-state" class="connection-pill" role="status"><span class="status-dot"></span><span>尚未检测</span></span></div>
-              <div class="cloud-account-identity"><span>NAS 上的百度 CLI 账号</span><h3 id="cloud-username">暂未取得账号信息</h3><p id="cloud-account-description">授权自己的账号后，可使用百度 CLI 下载文件到 NAS。</p></div>
-              <div class="cloud-account-actions"><button id="cloud-baidu-authorize" type="button" class="button secondary" disabled><span data-icon="lock"></span>授权百度账号</button><p>登录在百度官方页面完成，商店不收集网盘密码。</p></div>
-              <dl class="cloud-info-grid"><div><dt>访问授权到期时间</dt><dd id="cloud-expires-at" class="mono">—</dd></div><div><dt>授权剩余时间</dt><dd id="cloud-token-remaining">未提供</dd></div><div><dt>网盘服务连接</dt><dd id="cloud-remote-state">尚未检测</dd></div><div><dt>最近检测时间</dt><dd id="cloud-checked-at" class="mono">—</dd></div></dl>
-              <p class="cloud-token-note"><span data-icon="info"></span><span>这里是访问授权的有效期，不是会员到期时间。授权刷新由百度 CLI 管理；网络检测失败不代表授权已过期。</span></p>
-              <div id="cloud-quota" class="cloud-quota" hidden><div><span>网盘已用空间</span><strong><span id="cloud-used-space">—</span><small> / <span id="cloud-total-space">—</span></small></strong></div><progress id="cloud-quota-progress" max="100" value="0" aria-label="百度网盘空间使用率"></progress><p>可用空间 <span id="cloud-free-space">—</span></p></div>
-              <form id="cloud-channel-form" class="cloud-channel-form"><div class="form-field"><label for="download-backend">百度网盘默认下载方式</label><select id="download-backend" name="download_backend" aria-describedby="download-backend-hint" disabled><option value="bdpan">百度 CLI · NAS 下载</option><option id="download-backend-fnos" value="fnos" disabled>飞牛官方百度网盘</option><option value="windows" disabled>Windows 客户端 · 待接入</option></select><p id="download-backend-hint" class="field-hint">请先检测配置。只影响新建任务，已有任务保持原下载方式。</p></div><div id="cloud-baidu-channels" class="cloud-channel-list"></div><div class="cloud-form-footer"><p id="cloud-channel-feedback" role="status"></p><button id="cloud-channel-save" type="submit" class="button primary" disabled>保存下载方式</button></div></form>
+              <div class="cloud-account-header">
+                <span class="cloud-provider-icon" data-icon="cloud"></span>
+                <div>
+                  <p class="eyebrow">YOUR BAIDU ACCOUNT</p>
+                  <h2 id="cloud-provider-name">百度网盘</h2>
+                </div>
+                <span id="cloud-auth-state" class="connection-pill" role="status"><span class="status-dot"></span><span>尚未检测</span></span>
+              </div>
+              <div class="cloud-account-identity">
+                <span>NAS 上的百度 CLI 账号</span>
+                <h3 id="cloud-username">暂未取得账号信息</h3>
+                <p id="cloud-account-description">授权自己的账号后，可使用百度 CLI 下载文件到 NAS。</p>
+              </div>
+              <div class="cloud-account-actions">
+                <button id="cloud-baidu-authorize" type="button" class="button secondary" disabled><span data-icon="lock"></span>授权百度账号</button>
+                <p>登录在百度官方页面完成，商店不收集网盘密码。</p>
+              </div>
+              <dl class="cloud-info-grid">
+                <div><dt>访问授权到期时间</dt><dd id="cloud-expires-at" class="mono">—</dd></div>
+                <div><dt>授权剩余时间</dt><dd id="cloud-token-remaining">未提供</dd></div>
+                <div><dt>网盘服务连接</dt><dd id="cloud-remote-state">尚未检测</dd></div>
+                <div><dt>最近检测时间</dt><dd id="cloud-checked-at" class="mono">—</dd></div>
+              </dl>
+              <p class="cloud-token-note">
+                <span data-icon="info"></span>
+                <span>这里是访问授权的有效期，不是会员到期时间。授权刷新由百度 CLI 管理；网络检测失败不代表授权已过期。</span>
+              </p>
+              <div id="cloud-quota" class="cloud-quota" hidden>
+                <div>
+                  <span>网盘已用空间</span>
+                  <strong><span id="cloud-used-space">—</span><small> / <span id="cloud-total-space">—</span></small></strong>
+                </div>
+                <progress id="cloud-quota-progress" max="100" value="0" aria-label="百度网盘空间使用率"></progress>
+                <p>可用空间 <span id="cloud-free-space">—</span></p>
+              </div>
+              <form id="cloud-channel-form" class="cloud-channel-form">
+                <div class="form-field">
+                  <label for="download-backend">百度网盘默认下载方式</label>
+                  <select id="download-backend" name="download_backend" aria-describedby="download-backend-hint" disabled>
+                    <option value="bdpan">百度 CLI · NAS 下载</option>
+                    <option id="download-backend-fnos" value="fnos" disabled>飞牛官方百度网盘</option>
+                    <option value="windows" disabled>Windows 客户端 · 待接入</option>
+                  </select>
+                  <p id="download-backend-hint" class="field-hint">请先检测配置。只影响新建任务，已有任务保持原下载方式。</p>
+                </div>
+                <div id="cloud-baidu-channels" class="cloud-channel-list"></div>
+                <div class="cloud-form-footer">
+                  <p id="cloud-channel-feedback" role="status"></p>
+                  <button id="cloud-channel-save" type="submit" class="button primary" disabled>保存下载方式</button>
+                </div>
+              </form>
             </article>
-            <aside class="cloud-membership-card"><span class="eyebrow">MEMBERSHIP STATUS</span><h2>会员与下载通道</h2><div class="cloud-membership-status"><span>普通网盘会员</span><strong id="cloud-membership">暂未识别</strong><p id="cloud-membership-note">此处为普通网盘会员识别结果，与 NAS 专属会员分开。</p></div><div class="cloud-nas-note"><span data-icon="info"></span><div><h3>CLI 与 NAS 权益分开</h3><p>百度 CLI 不检测 NAS 专属会员权益。普通 VIP／SVIP 识别成功，不代表 NAS 权益可用；飞牛应用返回的权益状态见下方。</p></div></div><p class="cloud-membership-foot">实际下载速度由当前下载通道和百度服务端决定，不保证与电脑客户端一致。</p></aside>
+
+            <aside class="cloud-membership-card">
+              <span class="eyebrow">MEMBERSHIP STATUS</span>
+              <h2>会员与下载通道</h2>
+              <div class="cloud-membership-status">
+                <span>普通网盘会员</span>
+                <strong id="cloud-membership">暂未识别</strong>
+                <p id="cloud-membership-note">此处为普通网盘会员识别结果，与 NAS 专属会员分开。</p>
+              </div>
+              <div class="cloud-nas-note">
+                <span data-icon="info"></span>
+                <div>
+                  <h3>CLI 与 NAS 权益分开</h3>
+                  <p>百度 CLI 不检测 NAS 专属会员权益。普通 VIP／SVIP 识别成功，不代表 NAS 权益可用；飞牛应用返回的权益状态见下方。</p>
+                </div>
+              </div>
+              <p class="cloud-membership-foot">实际下载速度由当前下载通道和百度服务端决定，不保证与电脑客户端一致。</p>
+            </aside>
+
             <article class="cloud-account-card cloud-fnos-card" aria-labelledby="fnos-provider-name">
-              <div class="cloud-account-header"><span class="cloud-provider-icon" data-icon="storage"></span><div><p class="eyebrow">OPTIONAL DOWNLOAD ENGINE</p><h2 id="fnos-provider-name">飞牛官方百度网盘</h2></div><span id="fnos-auth-state" class="connection-pill" role="status"><span class="status-dot"></span><span>尚未检测</span></span></div>
-              <div class="cloud-account-identity"><span>飞牛应用内的百度账号</span><h3 id="fnos-username">暂未取得账号信息</h3><p id="fnos-account-description">配置连接并授权商店访问飞牛，再绑定飞牛应用中的百度账号。</p></div>
+              <div class="cloud-account-header">
+                <span class="cloud-provider-icon" data-icon="storage"></span>
+                <div>
+                  <p class="eyebrow">OPTIONAL DOWNLOAD ENGINE</p>
+                  <h2 id="fnos-provider-name">飞牛官方百度网盘</h2>
+                </div>
+                <span id="fnos-auth-state" class="connection-pill" role="status"><span class="status-dot"></span><span>尚未检测</span></span>
+              </div>
+              <div class="cloud-account-identity">
+                <span>飞牛应用内的百度账号</span>
+                <h3 id="fnos-username">暂未取得账号信息</h3>
+                <p id="fnos-account-description">配置连接并授权商店访问飞牛，再绑定飞牛应用中的百度账号。</p>
+              </div>
               <div id="fnos-page-error" class="notice error-notice" role="alert" hidden></div>
-              <dl class="cloud-info-grid fnos-info-grid"><div><dt>NAS 会员权益</dt><dd id="fnos-membership">待确认</dd></div><div><dt>新任务下载引擎</dt><dd id="fnos-download-backend">尚未取得设置</dd></div><div><dt>下载目录映射</dt><dd id="fnos-mapping-state">尚未核验</dd></div><div><dt>NAS 连接地址</dt><dd id="fnos-host" class="mono">未配置</dd></div><div><dt>飞牛下载目录</dt><dd id="fnos-remote-root" class="mono">未配置</dd></div><div><dt>最近检测时间</dt><dd id="fnos-checked-at" class="mono">—</dd></div></dl>
-              <form id="fnos-config-form" class="fnos-config-form"><div class="fnos-config-fields"><div class="form-field"><label for="fnos-address-input">飞牛访问地址</label><input id="fnos-address-input" type="url" maxlength="300" placeholder="http://192.168.1.20:5666" autocomplete="off" required><p class="field-hint">填写完整的 HTTP 或 HTTPS 地址及端口。</p></div><div class="form-field"><label for="fnos-root-input">飞牛下载目录</label><input id="fnos-root-input" type="text" maxlength="1000" placeholder="/vol1/用户/专用下载目录" autocomplete="off" required><p class="field-hint">必须与 <span id="fnos-local-root" class="mono">商店下载根目录下的 .fnos-staging</span> 指向同一存储位置。</p></div><div class="form-field"><label for="fnos-mapping-input">共享目录映射标记</label><input id="fnos-mapping-input" class="mono" type="text" readonly placeholder="验证共享目录后自动生成"><p class="field-hint">由商店验证共享目录后生成，无需手动填写。</p></div><div class="form-field"><span class="field-label">已绑定的百度账号 ID</span><strong id="fnos-bound-account" class="mono">尚未绑定</strong><p class="field-hint">在飞牛百度应用中登录自己的账号后，点击“检测并绑定”，无需手动填写。</p></div></div><div class="cloud-form-footer"><p id="fnos-config-feedback" role="status"></p><button id="fnos-config-save" type="submit" class="button secondary" disabled>保存飞牛配置</button></div></form>
-              <div class="fnos-card-footer"><p class="cloud-token-note"><span data-icon="info"></span><span>先保存地址，再授权飞牛；百度账号需在飞牛官方百度应用中登录。绑定账号与目录映射核验通过后才可选用此通道。</span></p><div class="cloud-account-actions"><button id="cloud-fnos-authorize" type="button" class="button secondary" disabled>授权飞牛</button><button id="fnos-mapping-button" type="button" class="button secondary" disabled>验证共享目录</button><button id="fnos-bind-button" type="button" class="button secondary" disabled>检测并绑定百度账号</button></div></div>
+              <dl class="cloud-info-grid fnos-info-grid">
+                <div><dt>NAS 会员权益</dt><dd id="fnos-membership">待确认</dd></div>
+                <div><dt>新任务下载引擎</dt><dd id="fnos-download-backend">尚未取得设置</dd></div>
+                <div><dt>下载目录映射</dt><dd id="fnos-mapping-state">尚未核验</dd></div>
+                <div><dt>NAS 连接地址</dt><dd id="fnos-host" class="mono">未配置</dd></div>
+                <div><dt>飞牛下载目录</dt><dd id="fnos-remote-root" class="mono">未配置</dd></div>
+                <div><dt>最近检测时间</dt><dd id="fnos-checked-at" class="mono">—</dd></div>
+              </dl>
+              <form id="fnos-config-form" class="fnos-config-form">
+                <div class="fnos-config-fields">
+                  <div class="form-field">
+                    <label for="fnos-address-input">飞牛访问地址</label>
+                    <input id="fnos-address-input" type="url" maxlength="300" placeholder="http://192.168.1.20:5666" autocomplete="off" required>
+                    <p class="field-hint">填写完整的 HTTP 或 HTTPS 地址及端口。</p>
+                  </div>
+                  <div class="form-field">
+                    <label for="fnos-root-input">飞牛下载目录</label>
+                    <input id="fnos-root-input" type="text" maxlength="1000" placeholder="/vol1/用户/专用下载目录" autocomplete="off" required>
+                    <p class="field-hint">必须与 <span id="fnos-local-root" class="mono">商店下载根目录下的 .fnos-staging</span> 指向同一存储位置。</p>
+                  </div>
+                  <div class="form-field">
+                    <label for="fnos-mapping-input">共享目录映射标记</label>
+                    <input id="fnos-mapping-input" class="mono" type="text" readonly placeholder="验证共享目录后自动生成">
+                    <p class="field-hint">由商店验证共享目录后生成，无需手动填写。</p>
+                  </div>
+                  <div class="form-field">
+                    <span class="field-label">已绑定的百度账号 ID</span>
+                    <strong id="fnos-bound-account" class="mono">尚未绑定</strong>
+                    <p class="field-hint">在飞牛百度应用中登录自己的账号后，点击“检测并绑定”，无需手动填写。</p>
+                  </div>
+                </div>
+                <div class="cloud-form-footer">
+                  <p id="fnos-config-feedback" role="status"></p>
+                  <button id="fnos-config-save" type="submit" class="button secondary" disabled>保存飞牛配置</button>
+                </div>
+              </form>
+              <div class="fnos-card-footer">
+                <p class="cloud-token-note">
+                  <span data-icon="info"></span>
+                  <span>请先绑定飞牛百度账号并验证共享目录。分享文件先占用此账号的网盘空间，下载后将本次新增副本归入 /PS5。已有网盘文件可直接下载。</span>
+                </p>
+                <div class="cloud-account-actions">
+                  <button id="cloud-fnos-authorize" type="button" class="button secondary" disabled>授权飞牛</button>
+                  <button id="fnos-mapping-button" type="button" class="button secondary" disabled>验证共享目录</button>
+                  <button id="fnos-bind-button" type="button" class="button secondary" disabled>检测并绑定百度账号</button>
+                </div>
+              </div>
             </article>
-            <article class="cloud-account-card cloud-planned-card" aria-labelledby="cloud-quark-title"><div class="cloud-account-header"><span class="cloud-provider-icon" data-icon="cloud"></span><div><p class="eyebrow">QUARK DRIVE</p><h2 id="cloud-quark-title">夸克网盘</h2></div><span class="tag">待接入</span></div><p>官方 CLI 已公开；本商店尚未接入账号授权和下载，暂不能配置为可用通道。</p><div id="cloud-quark-channels" class="cloud-channel-list"></div><button type="button" class="button secondary" disabled>账号授权待接入</button></article>
-            <article class="cloud-account-card cloud-planned-card" aria-labelledby="cloud-115-title"><div class="cloud-account-header"><span class="cloud-provider-icon" data-icon="cloud"></span><div><p class="eyebrow">115 DRIVE</p><h2 id="cloud-115-title">115 网盘</h2></div><span class="tag">待接入</span></div><p>需通过官方开放平台接入并完成应用审核；本商店尚未实现账号授权与下载。</p><div id="cloud-115-channels" class="cloud-channel-list"></div><button type="button" class="button secondary" disabled>账号授权待接入</button></article>
+
+            <div class="cloud-planned-strip">
+              <article class="cloud-account-card cloud-planned-card" aria-labelledby="cloud-quark-title">
+                <div class="cloud-account-header">
+                  <span class="cloud-provider-icon" data-icon="cloud"></span>
+                  <div><p class="eyebrow">QUARK DRIVE</p><h2 id="cloud-quark-title">夸克网盘</h2></div>
+                  <span class="tag">待接入</span>
+                </div>
+                <p>官方 CLI 已公开；本商店尚未接入账号授权和下载，暂不能配置为可用通道。</p>
+                <div id="cloud-quark-channels" class="cloud-channel-list"></div>
+                <button type="button" class="button secondary" disabled>账号授权待接入</button>
+              </article>
+              <article class="cloud-account-card cloud-planned-card" aria-labelledby="cloud-115-title">
+                <div class="cloud-account-header">
+                  <span class="cloud-provider-icon" data-icon="cloud"></span>
+                  <div><p class="eyebrow">115 DRIVE</p><h2 id="cloud-115-title">115 网盘</h2></div>
+                  <span class="tag">待接入</span>
+                </div>
+                <p>需通过官方开放平台接入并完成应用审核；本商店尚未实现账号授权与下载。</p>
+                <div id="cloud-115-channels" class="cloud-channel-list"></div>
+                <button type="button" class="button secondary" disabled>账号授权待接入</button>
+              </article>
+            </div>
           </div>
           <p id="cloud-check-note" class="cloud-check-note" role="status">本页停留时每分钟检查一次，也可立即检测。</p>
         </section>
 
+        <!-- ===================== PAGE 7: SETTINGS ===================== -->
         <section id="page-settings" class="page" aria-labelledby="settings-heading" hidden>
-          <div class="page-heading"><div><p class="eyebrow">MAKE IT YOURS</p><h1 id="settings-heading">商店设置<span class="heading-dot">.</span></h1><p class="page-description">让 NAS 和主机保持连接，按你的习惯管理下载文件。</p></div></div>
+          <div class="page-heading">
+            <div>
+              <h1 id="settings-heading">商店设置</h1>
+              <p class="page-description">让 NAS 和主机保持连接，按你的习惯管理下载文件。</p>
+            </div>
+          </div>
           <form id="settings-form" class="settings-layout">
-            <div class="settings-main"><section class="settings-card"><div class="settings-section-title"><span data-icon="console"></span><div><h2>PS5 主机</h2><p>电脑、NAS 与主机需要能够在局域网内互相访问。</p></div></div><div class="form-field"><label for="ps5-address">主机 IP 地址</label><input id="ps5-address" name="ps5_addr" type="text" placeholder="192.168.1.100" autocomplete="off" required maxlength="253"><p class="field-hint">主机需要保持开机，并运行匹配版本的 PS5Upload Helper。</p><button id="settings-connect-button" type="button" class="button secondary connection-settings-button">打开 PS5 连接向导</button></div><div id="settings-console-status" class="notice"><span class="status-dot"></span><span>等待主机状态</span></div><div class="install-location-note"><span data-icon="info"></span><p>安装位置使用主机当前设置。此版本不提供单任务选盘；安装完成后会显示实际安装路径。</p></div></section>
-              <section class="settings-card"><div class="settings-section-title"><span data-icon="storage"></span><div><h2>下载与保留</h2><p>下载文件保存在 NAS，安装成功后按保留时间清理。</p></div></div><div class="form-field"><label for="download-root">下载目录</label><input id="download-root" class="mono" type="text" readonly aria-describedby="download-root-hint"><p id="download-root-hint" class="field-hint">挂载根由 Dockge 部署配置固定，可映射 NAS 本地目录。使用 SMB / NFS 时，先在 NAS 挂载，再映射给商店容器。</p></div><div class="form-field"><label for="download-subdir">新任务的缓存子目录</label><input id="download-subdir" name="download_subdir" type="text" maxlength="240" placeholder="留空使用下载根目录" autocomplete="off"><p class="field-hint">使用相对目录，例如 games/ps5。只影响新任务，已有缓存不会移动。</p></div><label class="checkbox-label"><input id="auto-cleanup" name="auto_cleanup" type="checkbox" checked><span>自动清理成功安装后到期的缓存</span></label><div class="form-field"><label for="retain-hours">成功安装后的保留时间</label><div class="input-suffix"><input id="retain-hours" name="retain_hours" type="number" min="-1" step="1" required value="24"><span>小时</span></div><div class="retention-presets" role="group" aria-label="快速选择保留时间"><button type="button" data-retention="0">立即清理</button><button type="button" data-retention="24">24 小时</button><button type="button" data-retention="168">7 天</button><button type="button" data-retention="-1">永久保留</button></div><p class="field-hint">24 为默认值，0 表示安装成功后清理，−1 表示永久保留。仅下载的文件不因这项设置自动删除。</p></div><div class="retention-existing"><button id="retention-preview-button" type="button" class="button secondary">将保留策略应用到已完成任务</button><p class="field-hint">先保存上方设置，再预览旧任务的清理时间变更。已有任务默认保留创建时的策略，确认后才会调整。</p></div></section>
-              <section class="settings-card"><div class="settings-section-title"><span data-icon="folder"></span><div><h2>PS5 文件清理范围</h2><p>指定用于临时缓存的主机目录。</p></div></div><div class="form-field"><label for="console-cleanup-roots">允许清理的专用目录</label><textarea id="console-cleanup-roots" name="console_cleanup_roots" class="mono" rows="3" maxlength="4000" placeholder="/data/ps5-store" aria-describedby="console-cleanup-hint"></textarea><p id="console-cleanup-hint" class="field-hint">每行一个绝对路径，只允许 /data 或主机挂载卷下的专用子目录。游戏、系统、数据库和 ps5upload 工作目录受保护。仅清理普通文件或空目录，不递归删除；保存更改后旧的清理预览失效。</p></div></section>
-              <section class="settings-card"><div class="settings-section-title"><span data-icon="download"></span><div><h2>网盘账号与下载方式</h2><p>在网盘管理中连接自己的账号，并选择新任务的下载方式。</p></div></div><button type="button" class="button text-button" data-page="cloud">打开网盘管理<span data-icon="arrow-right"></span></button></section>
-              <div class="settings-actions"><p id="settings-feedback" role="status"></p><button id="save-settings-button" type="submit" class="button primary">保存设置<span data-icon="arrow-right"></span></button></div></div>
-            <aside class="settings-aside"><div class="system-card"><span class="eyebrow">SYSTEM STATUS</span><h2>运行状态</h2><dl><div><dt>PS5 引擎</dt><dd id="engine-state">—</dd></div><div><dt>引擎版本</dt><dd id="engine-version" class="mono">—</dd></div><div><dt>百度网盘</dt><dd><span id="download-auth-state">—</span> <button type="button" class="text-button" data-page="cloud">查看账号</button></dd></div><div><dt>NAS 可用空间</dt><dd id="settings-free-space" class="mono">—</dd></div></dl><div class="system-card-foot"><span data-icon="lock"></span><p>访问密钥仅保留在当前浏览器会话中。</p></div></div><div class="settings-tip"><span data-icon="info"></span><h3>主机离线也可以下载</h3><p>文件会先下载到 NAS。需要安装时，任务等待主机重新上线。</p></div></aside>
+            <div class="settings-main">
+              <section class="settings-card">
+                <div class="settings-section-title">
+                  <span data-icon="console"></span>
+                  <div><h2>PS5 主机</h2><p>电脑、NAS 与主机需要能够在局域网内互相访问。</p></div>
+                </div>
+                <div class="form-field">
+                  <label for="ps5-address">主机 IP 地址</label>
+                  <input id="ps5-address" name="ps5_addr" type="text" placeholder="192.168.1.100" autocomplete="off" required maxlength="253">
+                  <p class="field-hint">主机需要保持开机，并运行匹配版本的 PS5Upload Helper。</p>
+                  <button id="settings-connect-button" type="button" class="button secondary connection-settings-button">打开 PS5 连接向导</button>
+                </div>
+                <div id="settings-console-status" class="notice"><span class="status-dot"></span><span>等待主机状态</span></div>
+                <div class="install-location-note">
+                  <span data-icon="info"></span>
+                  <p>安装位置使用主机当前设置。此版本不提供单任务选盘；安装完成后会显示实际安装路径。</p>
+                </div>
+              </section>
+
+              <section class="settings-card">
+                <div class="settings-section-title">
+                  <span data-icon="storage"></span>
+                  <div><h2>下载与保留</h2><p>下载文件保存在 NAS，安装成功后按保留时间清理。</p></div>
+                </div>
+                <div class="form-field">
+                  <label for="download-root">下载目录</label>
+                  <input id="download-root" class="mono" type="text" readonly aria-describedby="download-root-hint">
+                  <p id="download-root-hint" class="field-hint">挂载根由 Dockge 部署配置固定，可映射 NAS 本地目录。使用 SMB / NFS 时，先在 NAS 挂载，再映射给商店容器。</p>
+                </div>
+                <div class="form-field">
+                  <label for="download-subdir">新任务的缓存子目录</label>
+                  <input id="download-subdir" name="download_subdir" type="text" maxlength="240" placeholder="留空使用下载根目录" autocomplete="off">
+                  <p class="field-hint">使用相对目录，例如 games/ps5。只影响新任务，已有缓存不会移动。</p>
+                </div>
+                <label class="checkbox-label">
+                  <input id="auto-cleanup" name="auto_cleanup" type="checkbox" checked>
+                  <span>自动清理成功安装后到期的缓存</span>
+                </label>
+                <div class="form-field">
+                  <label for="retain-hours">成功安装后的保留时间</label>
+                  <div class="input-suffix">
+                    <input id="retain-hours" name="retain_hours" type="number" min="-1" step="1" required value="24">
+                    <span>小时</span>
+                  </div>
+                  <div class="retention-presets" role="group" aria-label="快速选择保留时间">
+                    <button type="button" data-retention="0">立即清理</button>
+                    <button type="button" data-retention="24">24 小时</button>
+                    <button type="button" data-retention="168">7 天</button>
+                    <button type="button" data-retention="-1">永久保留</button>
+                  </div>
+                  <p class="field-hint">24 为默认值，0 表示安装成功后清理，−1 表示永久保留。仅下载的文件不因这项设置自动删除。</p>
+                </div>
+                <div class="retention-existing">
+                  <button id="retention-preview-button" type="button" class="button secondary">将保留策略应用到已完成任务</button>
+                  <p class="field-hint">先保存上方设置，再预览旧任务的清理时间变更。已有任务默认保留创建时的策略，确认后才会调整。</p>
+                </div>
+              </section>
+
+              <section class="settings-card">
+                <div class="settings-section-title">
+                  <span data-icon="folder"></span>
+                  <div><h2>PS5 文件清理范围</h2><p>指定用于临时缓存的主机目录。</p></div>
+                </div>
+                <div class="form-field">
+                  <label for="console-cleanup-roots">允许清理的专用目录</label>
+                  <textarea id="console-cleanup-roots" name="console_cleanup_roots" class="mono" rows="3" maxlength="4000" placeholder="/data/ps5-store" aria-describedby="console-cleanup-hint"></textarea>
+                  <p id="console-cleanup-hint" class="field-hint">每行一个绝对路径，只允许 /data 或主机挂载卷下的专用子目录。游戏、系统、数据库和 ps5upload 工作目录受保护。仅清理普通文件或空目录，不递归删除；保存更改后旧的清理预览失效。</p>
+                </div>
+              </section>
+
+              <section class="settings-card settings-card-inline">
+                <div class="settings-section-title">
+                  <span data-icon="download"></span>
+                  <div><h2>网盘账号与下载方式</h2><p>在网盘管理中连接自己的账号，并选择新任务的下载方式。</p></div>
+                </div>
+                <button type="button" class="button secondary" data-page="cloud">打开网盘管理<span data-icon="arrow-right"></span></button>
+              </section>
+
+              <div class="settings-actions">
+                <p id="settings-feedback" role="status"></p>
+                <button id="save-settings-button" type="submit" class="button primary">保存设置<span data-icon="arrow-right"></span></button>
+              </div>
+            </div>
+
+            <aside class="settings-aside">
+              <div class="system-card">
+                <span class="eyebrow">SYSTEM STATUS</span>
+                <h2>运行状态</h2>
+                <dl>
+                  <div><dt>PS5 引擎</dt><dd id="engine-state">—</dd></div>
+                  <div><dt>引擎版本</dt><dd id="engine-version" class="mono">—</dd></div>
+                  <div><dt>百度网盘</dt><dd><span id="download-auth-state">—</span> <button type="button" class="text-button" data-page="cloud">查看账号</button></dd></div>
+                  <div><dt>NAS 可用空间</dt><dd id="settings-free-space" class="mono">—</dd></div>
+                </dl>
+                <div class="system-card-foot">
+                  <span data-icon="lock"></span>
+                  <p>访问密钥仅保留在当前浏览器会话中。</p>
+                </div>
+              </div>
+              <div class="settings-tip">
+                <span data-icon="info"></span>
+                <h3>主机离线也可以下载</h3>
+                <p>文件会先下载到 NAS。需要安装时，任务等待主机重新上线。</p>
+              </div>
+            </aside>
           </form>
         </section>
       </main>
-      <footer class="workspace-footer"><span>PLAYSHELF<span class="footer-dot">·</span>私人收藏，本地掌控</span><span id="last-updated">等待首次同步</span></footer>
+
+      <footer class="workspace-footer">
+        <span>PLAYSHELF<span class="footer-dot">·</span>私人收藏，本地掌控</span>
+        <span id="last-updated">等待首次同步</span>
+      </footer>
     </div>
   </div>
 
-  <dialog id="app-details-dialog" class="modal-dialog app-details-dialog" aria-labelledby="app-details-title"><header class="dialog-header"><div><span class="eyebrow">ON-CONSOLE DETAILS</span><h2 id="app-details-title">游戏详情</h2></div><button type="button" class="icon-button" data-close-dialog="app-details-dialog" aria-label="关闭游戏详情"><span data-icon="close"></span></button></header><div id="app-details-body" class="dialog-body app-details-body"></div><footer class="dialog-footer"><button type="button" class="button secondary" data-close-dialog="app-details-dialog">关闭</button><button id="app-details-uninstall" type="button" class="button danger" hidden><span data-icon="trash"></span>预览卸载</button></footer></dialog>
+  <!-- ===================== DIALOGS & DRAWERS ===================== -->
+  <dialog id="app-details-dialog" class="modal-dialog app-details-dialog" aria-labelledby="app-details-title">
+    <header class="dialog-header">
+      <div><span class="eyebrow">ON-CONSOLE DETAILS</span><h2 id="app-details-title">游戏详情</h2></div>
+      <button type="button" class="icon-button" data-close-dialog="app-details-dialog" aria-label="关闭游戏详情"><span data-icon="close"></span></button>
+    </header>
+    <div id="app-details-body" class="dialog-body app-details-body"></div>
+    <footer class="dialog-footer">
+      <button type="button" class="button secondary" data-close-dialog="app-details-dialog">关闭</button>
+      <button id="app-details-uninstall" type="button" class="button danger" hidden><span data-icon="trash"></span>预览卸载</button>
+    </footer>
+  </dialog>
+
+  <dialog id="cloud-library-dialog" class="modal-dialog" aria-labelledby="cloud-library-title">
+    <header class="dialog-header">
+      <div><h2 id="cloud-library-title">下载网盘文件</h2></div>
+      <button type="button" class="icon-button" data-close-dialog="cloud-library-dialog" aria-label="关闭"><span data-icon="close"></span></button>
+    </header>
+    <div class="dialog-body">
+      <strong id="cloud-library-filename"></strong>
+      <p id="cloud-library-detail" class="field-hint"></p>
+      <div id="cloud-library-password-field" class="form-field" hidden>
+        <label for="cloud-library-password">解压密码 <span class="optional">选填</span></label>
+        <input id="cloud-library-password" type="password" maxlength="256" autocomplete="new-password" placeholder="无密码则留空">
+      </div>
+      <p id="cloud-library-error" class="field-error" role="alert" hidden></p>
+    </div>
+    <footer class="dialog-footer">
+      <button id="cloud-library-download" type="button" class="button secondary"><span data-icon="download"></span>仅下载</button>
+      <button id="cloud-library-install" type="button" class="button primary">下载并安装<span data-icon="arrow-right"></span></button>
+    </footer>
+  </dialog>
 
   <dialog id="game-variants-dialog" class="modal-dialog game-variants-dialog" aria-labelledby="game-variants-title">
-    <header class="dialog-header"><div><span class="eyebrow">CHOOSE YOUR VERSION</span><h2 id="game-variants-title">选择游戏版本</h2></div><button type="button" class="icon-button" data-close-dialog="game-variants-dialog" aria-label="关闭版本选择"><span data-icon="close"></span></button></header>
-    <div class="dialog-body game-variants-body"><p id="game-variants-summary" class="variant-summary"></p><div class="variant-toolbar"><div class="segmented format-filters" role="group" aria-label="筛选此游戏安装格式"><button type="button" data-variant-format="all" class="selected" aria-pressed="true">全部安装格式</button><button type="button" data-variant-format="PKG" aria-pressed="false">PKG</button><button type="button" data-variant-format="FPKG" aria-pressed="false">FPKG</button></div><label class="checkbox-label"><input id="variant-show-unknown" type="checkbox"><span>显示待确认入口</span></label></div><p id="game-variants-note" class="variant-filter-note"></p><div id="game-variants-list" class="game-variants-list" aria-live="polite"></div><nav id="variant-pagination" class="catalog-pagination" aria-label="版本入口分页" hidden><button id="variant-prev" type="button" class="button secondary">上一页</button><span id="variant-page-label"></span><button id="variant-next" type="button" class="button secondary">下一页</button></nav></div>
-    <footer class="dialog-footer"><p class="variant-footer-note">选择入口后再浏览实际文件。PKG / FPKG 徽标来自来源标注，压缩包解压后会再次检查。</p><button type="button" class="button secondary" data-close-dialog="game-variants-dialog">关闭</button></footer>
+    <header class="dialog-header">
+      <div><span class="eyebrow">CHOOSE YOUR VERSION</span><h2 id="game-variants-title">选择游戏版本</h2></div>
+      <button type="button" class="icon-button" data-close-dialog="game-variants-dialog" aria-label="关闭版本选择"><span data-icon="close"></span></button>
+    </header>
+    <div class="dialog-body game-variants-body">
+      <p id="game-variants-summary" class="variant-summary"></p>
+      <div class="variant-toolbar">
+        <div class="segmented format-filters" role="group" aria-label="筛选此游戏安装格式">
+          <button type="button" data-variant-format="all" class="selected" aria-pressed="true">全部安装格式</button>
+          <button type="button" data-variant-format="PKG" aria-pressed="false">PKG</button>
+          <button type="button" data-variant-format="FPKG" aria-pressed="false">FPKG</button>
+        </div>
+        <label class="checkbox-label"><input id="variant-show-unknown" type="checkbox"><span>显示待确认入口</span></label>
+      </div>
+      <p id="game-variants-note" class="variant-filter-note"></p>
+      <div id="game-variants-list" class="game-variants-list" aria-live="polite"></div>
+      <nav id="variant-pagination" class="catalog-pagination" aria-label="版本入口分页" hidden>
+        <button id="variant-prev" type="button" class="button secondary">上一页</button>
+        <span id="variant-page-label"></span>
+        <button id="variant-next" type="button" class="button secondary">下一页</button>
+      </nav>
+    </div>
+    <footer class="dialog-footer">
+      <p class="variant-footer-note">选择入口后再浏览实际文件。PKG / FPKG 徽标来自来源标注，压缩包解压后会再次检查。</p>
+      <button type="button" class="button secondary" data-close-dialog="game-variants-dialog">关闭</button>
+    </footer>
   </dialog>
 
   <dialog id="remote-search-dialog" class="modal-dialog remote-search-dialog" aria-labelledby="remote-search-title">
-    <header class="dialog-header"><div><span class="eyebrow">SEARCH YOUR SOURCES</span><h2 id="remote-search-title">搜索资源站</h2></div><button type="button" class="icon-button" data-close-dialog="remote-search-dialog" aria-label="关闭资源站搜索"><span data-icon="close"></span></button></header>
+    <header class="dialog-header">
+      <div><span class="eyebrow">SEARCH YOUR SOURCES</span><h2 id="remote-search-title">搜索资源站</h2></div>
+      <button type="button" class="icon-button" data-close-dialog="remote-search-dialog" aria-label="关闭资源站搜索"><span data-icon="close"></span></button>
+    </header>
     <div class="dialog-body remote-search-body">
-      <p class="dialog-intro">选择站点并搜索。将结果加入资源库时，会同时保存详情页的网盘分享、下载链接和封面。</p>
-      <form id="remote-search-form"><label for="remote-search-query">游戏名称或关键词</label><div class="remote-search-input-row"><input id="remote-search-query" type="search" maxlength="120" required autocomplete="off" placeholder="例如：生化危机"><button id="remote-search-submit" type="submit" class="button primary"><span data-icon="search"></span>搜索</button></div><fieldset class="remote-source-fieldset"><legend>搜索范围 · 已启用的资源站</legend><div id="remote-source-options" class="remote-source-options"></div></fieldset></form>
+      <p class="dialog-intro">选择站点并搜索，将游戏资料与封面加入资源库。公开链接一并保存；需要站点登录的下载入口，选择资源后再获取。</p>
+      <form id="remote-search-form">
+        <label for="remote-search-query">游戏名称或关键词</label>
+        <div class="remote-search-input-row">
+          <input id="remote-search-query" type="search" maxlength="120" required autocomplete="off" placeholder="例如：生化危机">
+          <button id="remote-search-submit" type="submit" class="button primary"><span data-icon="search"></span>搜索</button>
+        </div>
+        <fieldset class="remote-source-fieldset">
+          <legend>搜索范围 · 已启用的资源站</legend>
+          <div id="remote-source-options" class="remote-source-options"></div>
+        </fieldset>
+      </form>
       <p id="remote-search-error" class="field-error" role="alert" hidden></p>
-      <div id="remote-search-status" class="remote-search-status" role="status"></div><div id="remote-search-source-status" class="remote-search-source-status"></div>
+      <div id="remote-search-status" class="remote-search-status" role="status"></div>
+      <div id="remote-search-source-status" class="remote-search-source-status"></div>
       <div id="remote-search-results" class="remote-search-results" aria-live="polite"></div>
-      <nav id="remote-pagination" class="catalog-pagination" aria-label="搜索结果分页" hidden><button id="remote-prev" type="button" class="button secondary">上一页</button><span id="remote-page-label"></span><button id="remote-next" type="button" class="button secondary">下一页</button></nav>
+      <nav id="remote-pagination" class="catalog-pagination" aria-label="搜索结果分页" hidden>
+        <button id="remote-prev" type="button" class="button secondary">上一页</button>
+        <span id="remote-page-label"></span>
+        <button id="remote-next" type="button" class="button secondary">下一页</button>
+      </nav>
     </div>
-    <footer class="dialog-footer"><p class="remote-search-footer-note">已适配奥德标及标准 WordPress 搜索；其他站点可能需要单独适配。本地资源过滤与资源站搜索相互独立。</p><button type="button" class="button secondary" data-close-dialog="remote-search-dialog">关闭</button></footer>
+    <footer class="dialog-footer">
+      <p class="remote-search-footer-note">已适配奥德标、大饼妙妙屋及标准 WordPress 搜索。需要登录的站点先导入游戏资料，获取下载入口时使用该站账号的配额。</p>
+      <button type="button" class="button secondary" data-close-dialog="remote-search-dialog">关闭</button>
+    </footer>
+  </dialog>
+
+  <dialog id="source-auth-dialog" class="modal-dialog source-auth-dialog" aria-labelledby="source-auth-title">
+    <form id="source-auth-form" autocomplete="off">
+      <header class="dialog-header">
+        <div><span class="eyebrow">SOURCE ACCOUNT</span><h2 id="source-auth-title">资源站账号</h2></div>
+        <button type="button" class="icon-button" data-close-dialog="source-auth-dialog" aria-label="关闭资源站登录"><span data-icon="close"></span></button>
+      </header>
+      <div class="dialog-body">
+        <p class="dialog-intro">登录用于获取本站下载入口，与网盘下载账号分开。密码仅用于本次登录；登录凭据保存在 NAS 私有目录。</p>
+        <div id="source-auth-status" class="notice" role="status"></div>
+        <p id="source-auth-quota" class="field-hint"></p>
+        <div class="source-auth-status-actions">
+          <button id="source-auth-check" type="button" class="button secondary">检测登录与配额</button>
+          <button id="source-auth-logout" type="button" class="button secondary" hidden>清除本站登录</button>
+        </div>
+        <div class="form-field"><label for="source-auth-username">资源站账号</label><input id="source-auth-username" type="text" maxlength="160" autocomplete="off"></div>
+        <div class="form-field"><label for="source-auth-password">密码</label><input id="source-auth-password" type="password" maxlength="512" autocomplete="new-password"></div>
+        <div class="form-field">
+          <label for="source-auth-captcha-input">图片验证码</label>
+          <div class="source-captcha">
+            <img id="source-auth-captcha-image" alt="资源站图片验证码，请填写图中字符" hidden>
+            <button id="source-auth-captcha-refresh" type="button" class="button secondary">获取 / 更换验证码</button>
+          </div>
+          <input id="source-auth-captcha-input" type="text" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入上图字符">
+        </div>
+        <p id="source-auth-error" class="field-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="button secondary" data-close-dialog="source-auth-dialog">关闭</button>
+        <button id="source-auth-submit" type="submit" class="button primary" disabled>登录资源站</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="source-links-dialog" class="modal-dialog" aria-labelledby="source-links-title">
+    <header class="dialog-header">
+      <h2 id="source-links-title">选择下载入口</h2>
+      <button type="button" class="icon-button" data-close-dialog="source-links-dialog" aria-label="关闭下载入口"><span data-icon="close"></span></button>
+    </header>
+    <div id="source-links-list" class="dialog-body source-links-list"></div>
+    <footer class="dialog-footer"><button type="button" class="button secondary" data-close-dialog="source-links-dialog">关闭</button></footer>
   </dialog>
 
   <dialog id="source-dialog" class="modal-dialog source-dialog" aria-labelledby="source-dialog-title">
     <form id="source-form">
-      <header class="dialog-header"><div><span class="eyebrow">SOURCE SETTINGS</span><h2 id="source-dialog-title">配置资源站</h2></div><button type="button" class="icon-button" data-close-dialog="source-dialog" aria-label="关闭资源站配置"><span data-icon="close"></span></button></header>
+      <header class="dialog-header">
+        <div><span class="eyebrow">SOURCE SETTINGS</span><h2 id="source-dialog-title">配置资源站</h2></div>
+        <button type="button" class="icon-button" data-close-dialog="source-dialog" aria-label="关闭资源站配置"><span data-icon="close"></span></button>
+      </header>
       <div class="dialog-body">
         <p class="dialog-intro">首次启用后在 NAS 后台全量扫描。每日增量检查列表中的新增或更新，定期全量可补查旧文章。</p>
         <div class="form-field"><label for="source-name">资源站名称</label><input id="source-name" maxlength="100" required placeholder="例如：奥德彪计划"></div>
         <div class="form-field"><label for="source-url">站点 / 分类 / 文章地址</label><textarea id="source-url" rows="3" maxlength="8000" required placeholder="https://2468c.com/"></textarea><p class="field-hint">每行一个地址，同一资源站内可配置多个入口。</p></div>
-        <details><summary>手动限定扫描的页数和深度</summary>
-        <div id="source-limit-fields" class="source-form-row">
-          <div class="form-field"><label for="source-max-pages">每次最多扫描页数</label><input id="source-max-pages" type="number" min="1" max="5000" value="2" required aria-describedby="source-page-limit-hint"><p id="source-page-limit-hint" class="field-hint">1–5000 页，包含首页 / 列表和详情页，需留出详情页数量。</p></div>
-          <div class="form-field"><label for="source-max-depth">链接跟进层数</label><input id="source-max-depth" type="number" min="0" max="100" value="1" required aria-describedby="source-depth-hint"><p id="source-depth-hint" class="field-hint">从首页采集建议深度 1；深度 0 只解析指定页面。</p></div>
-        </div>
+        <details>
+          <summary>手动限定扫描的页数和深度</summary>
+          <div id="source-limit-fields" class="source-form-row">
+            <div class="form-field"><label for="source-max-pages">每次最多扫描页数</label><input id="source-max-pages" type="number" min="1" max="5000" value="2" required aria-describedby="source-page-limit-hint"><p id="source-page-limit-hint" class="field-hint">1–5000 页，包含首页 / 列表和详情页，需留出详情页数量。</p></div>
+            <div class="form-field"><label for="source-max-depth">链接跟进层数</label><input id="source-max-depth" type="number" min="0" max="100" value="1" required aria-describedby="source-depth-hint"><p id="source-depth-hint" class="field-hint">从首页采集建议深度 1；深度 0 只解析指定页面。</p></div>
+          </div>
         </details>
         <div class="source-form-row">
           <div class="form-field"><label for="source-sync-interval">增量检测</label><select id="source-sync-interval"><option value="24">每天一次</option><option value="0">关闭</option></select></div>
           <div class="form-field"><label for="source-full-interval">定期全量扫描</label><select id="source-full-interval"><option value="0">仅首次</option><option value="7">每 7 天</option><option value="14">每 14 天</option><option value="30">每 30 天</option></select></div>
-        </div><p id="source-next-sync" class="field-hint"></p>
-        <label class="checkbox-label"><input id="source-enabled" type="checkbox" checked><span>启用此资源站</span></label><label class="checkbox-label"><input id="source-qr-enabled" type="checkbox"><span>识别二维码中的资源链接（含 SVG）</span></label><p id="source-form-error" class="field-error" role="alert" hidden></p>
+        </div>
+        <p id="source-next-sync" class="field-hint"></p>
+        <label class="checkbox-label"><input id="source-enabled" type="checkbox" checked><span>启用此资源站</span></label>
+        <label class="checkbox-label"><input id="source-qr-enabled" type="checkbox"><span>识别二维码中的资源链接（含 SVG）</span></label>
+        <p id="source-form-error" class="field-error" role="alert" hidden></p>
       </div>
-      <footer class="dialog-footer"><button type="button" class="button secondary" data-close-dialog="source-dialog">取消</button><button id="source-save-button" type="submit" class="button primary">保存配置<span data-icon="check"></span></button></footer>
+      <footer class="dialog-footer">
+        <button type="button" class="button secondary" data-close-dialog="source-dialog">取消</button>
+        <button id="source-save-button" type="submit" class="button primary">保存配置<span data-icon="check"></span></button>
+      </footer>
     </form>
   </dialog>
 
-  <dialog id="confirm-dialog" class="modal-dialog confirm-dialog" aria-labelledby="confirm-dialog-title"><form id="confirm-form"><header class="dialog-header"><div><span class="eyebrow">REVIEW BEFORE CONTINUING</span><h2 id="confirm-dialog-title">确认操作</h2></div><button type="button" class="icon-button" data-close-dialog="confirm-dialog" aria-label="关闭操作预览"><span data-icon="close"></span></button></header><div class="dialog-body"><p id="confirm-intro" class="dialog-intro"></p><div id="confirm-preview" class="confirm-preview"></div><div id="confirm-warnings" class="confirm-warnings"></div><label class="checkbox-label confirm-acknowledgement"><input id="confirm-ack" type="checkbox"><span id="confirm-ack-label">我已核对上述对象，确认执行此操作</span></label><p id="confirm-error" class="field-error" role="alert" hidden></p></div><footer class="dialog-footer"><button type="button" class="button secondary" data-close-dialog="confirm-dialog">取消</button><button id="confirm-submit-button" type="submit" class="button danger" disabled>确认执行</button></footer></form></dialog>
+  <dialog id="confirm-dialog" class="modal-dialog confirm-dialog" aria-labelledby="confirm-dialog-title">
+    <form id="confirm-form">
+      <header class="dialog-header">
+        <div><span class="eyebrow">REVIEW BEFORE CONTINUING</span><h2 id="confirm-dialog-title">确认操作</h2></div>
+        <button type="button" class="icon-button" data-close-dialog="confirm-dialog" aria-label="关闭操作预览"><span data-icon="close"></span></button>
+      </header>
+      <div class="dialog-body">
+        <p id="confirm-intro" class="dialog-intro"></p>
+        <div id="confirm-preview" class="confirm-preview"></div>
+        <div id="confirm-warnings" class="confirm-warnings"></div>
+        <label class="checkbox-label confirm-acknowledgement">
+          <input id="confirm-ack" type="checkbox">
+          <span id="confirm-ack-label">我已核对上述对象，确认执行此操作</span>
+        </label>
+        <p id="confirm-error" class="field-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="button secondary" data-close-dialog="confirm-dialog">取消</button>
+        <button id="confirm-submit-button" type="submit" class="button danger" disabled>确认执行</button>
+      </footer>
+    </form>
+  </dialog>
 
   <dialog id="add-dialog" class="modal-dialog" aria-labelledby="add-dialog-title">
     <form id="add-resource-form">
-      <header class="dialog-header"><h2 id="add-dialog-title">添加游戏资源</h2><button type="button" class="icon-button" data-close-dialog="add-dialog" aria-label="关闭添加资源"><span data-icon="close"></span></button></header>
+      <header class="dialog-header">
+        <h2 id="add-dialog-title">添加游戏资源</h2>
+        <button type="button" class="icon-button" data-close-dialog="add-dialog" aria-label="关闭添加资源"><span data-icon="close"></span></button>
+      </header>
       <div class="dialog-body">
         <div class="form-field"><label for="resource-input-kind">添加方式</label><select id="resource-input-kind"><option value="link">粘贴资源链接</option><option value="torrent">上传本地种子文件</option></select></div>
         <div class="form-field"><label for="resource-title">游戏名称</label><input id="resource-title" maxlength="180" required></div>
@@ -201,39 +886,241 @@
         <div class="form-field"><label for="resource-source">来源页面 <span class="optional">选填</span></label><input id="resource-source" type="url" maxlength="2000" placeholder="https://…"></div>
         <p id="add-error" class="field-error" role="alert" hidden></p>
       </div>
-      <footer class="dialog-footer"><button type="button" class="button secondary" data-close-dialog="add-dialog">取消</button><button id="add-submit-button" type="submit" class="button primary">添加到资源库<span data-icon="plus"></span></button></footer>
+      <footer class="dialog-footer">
+        <button type="button" class="button secondary" data-close-dialog="add-dialog">取消</button>
+        <button id="add-submit-button" type="submit" class="button primary">添加到资源库<span data-icon="plus"></span></button>
+      </footer>
     </form>
   </dialog>
 
   <dialog id="console-connection-dialog" class="modal-dialog console-connection-dialog" aria-labelledby="console-connection-title">
-    <header class="dialog-header"><div><p class="eyebrow">CONNECT YOUR PLAYSTATION</p><h2 id="console-connection-title">连接 PS5</h2></div><button type="button" class="icon-button" data-close-dialog="console-connection-dialog" aria-label="关闭 PS5 连接向导"><span data-icon="close"></span></button></header>
+    <header class="dialog-header">
+      <div><p class="eyebrow">CONNECT YOUR PLAYSTATION</p><h2 id="console-connection-title">连接 PS5</h2></div>
+      <button type="button" class="icon-button" data-close-dialog="console-connection-dialog" aria-label="关闭 PS5 连接向导"><span data-icon="close"></span></button>
+    </header>
     <div class="dialog-body">
       <p class="dialog-intro">先准备主机，再由 NAS 检测连接。仅在主机就绪后保存，已有配对会继续使用。</p>
-      <details class="connection-preparation" open><summary>首次使用：准备 PS5</summary><ol><li>让 NAS 与 PS5 处于可互访的局域网。在 PS5 的网络设置中查看 IP 地址；PS5 无需访问互联网。</li><li>在 PS5 上完成你已有的折腾启动流程，运行 ELF 加载器。通过现有 PS5Upload 的连接页载入与 NAS 引擎匹配的 Helper（当前固定版本 12.6.30）。</li><li>保持 PS5 开机。若之前已经加载 Helper，直接检测即可；重启后通常需要重新加载。请先结束正在进行的安装或传输，再操作 Helper。</li></ol><p>本向导负责检测与配对，Helper 仍按现有 PS5Upload 方式载入。</p></details>
-      <form id="console-connection-form" class="connection-address-form"><div class="form-field"><label for="console-connection-address">PS5 局域网 IP 地址</label><input id="console-connection-address" type="text" maxlength="253" placeholder="192.168.1.100" autocomplete="off" required aria-describedby="console-connection-address-hint"><p id="console-connection-address-hint" class="field-hint">填写主机 IP，不是 NAS 地址或网页链接。检测不会修改商店当前主机。</p></div><button id="console-connection-check" type="submit" class="button secondary"><span data-icon="refresh"></span>检测连接</button></form>
+      <details class="connection-preparation" open>
+        <summary>首次使用：准备 PS5</summary>
+        <ol>
+          <li>让 NAS 与 PS5 处于可互访的局域网。在 PS5 的网络设置中查看 IP 地址；PS5 无需访问互联网。</li>
+          <li>在 PS5 上完成你已有的折腾启动流程，运行 ELF 加载器。通过现有 PS5Upload 的连接页载入与 NAS 引擎匹配的 Helper（当前固定版本 12.6.30）。</li>
+          <li>保持 PS5 开机。若之前已经加载 Helper，直接检测即可；重启后通常需要重新加载。请先结束正在进行的安装或传输，再操作 Helper。</li>
+        </ol>
+        <p>本向导负责检测与配对，Helper 仍按现有 PS5Upload 方式载入。</p>
+      </details>
+      <form id="console-connection-form" class="connection-address-form">
+        <div class="form-field">
+          <label for="console-connection-address">PS5 局域网 IP 地址</label>
+          <input id="console-connection-address" type="text" maxlength="253" placeholder="192.168.1.100" autocomplete="off" required aria-describedby="console-connection-address-hint">
+          <p id="console-connection-address-hint" class="field-hint">填写主机 IP，不是 NAS 地址或网页链接。检测不会修改商店当前主机。</p>
+        </div>
+        <button id="console-connection-check" type="submit" class="button secondary"><span data-icon="refresh"></span>检测连接</button>
+      </form>
       <div id="console-connection-error" class="notice error-notice" role="alert" hidden></div>
       <ol id="console-connection-steps" class="connection-steps" aria-label="PS5 连接检测结果" aria-live="polite"></ol>
       <div id="console-connection-result" class="notice connection-result" role="status">填写 PS5 地址后开始检测。</div>
       <p id="console-connection-guidance" class="connection-guidance"></p>
-      <div class="connection-pair-actions"><button id="console-connection-pair" type="button" class="button secondary" hidden>发起配对</button><button id="console-connection-cancel" type="button" class="button text-button" hidden>取消待确认配对</button></div>
-      <form id="console-connection-code-form" class="connection-code-form" hidden><div class="form-field"><label for="console-connection-code">PS5 屏幕上的六位配对码</label><input id="console-connection-code" type="text" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="off" placeholder="000000" required><p class="field-hint">保留开头的 0。错误配对码会使主机生成新码，请重新查看屏幕。</p></div><button id="console-connection-confirm" type="submit" class="button primary" disabled>确认配对码</button></form>
-      <details class="connection-network-help"><summary>端口与连接排查</summary><p>NAS 需要访问 PS5 的 TCP 9120（Helper）；载入 Helper 时使用 PS5 的 TCP 9021（ELF 加载器）。安装时 PS5 还需要反向访问 NAS 的 TCP 19113。端口可达只代表网络连接，最终以“主机已就绪”为准。</p><p>如果 Helper 能响应但配对关闭，请在已配对的 PS5Upload 客户端或主机端页面允许新设备，再点击“发起配对”。请保持现有身份文件，勿通过重置身份处理连接失败。</p></details>
+      <div class="connection-pair-actions">
+        <button id="console-connection-pair" type="button" class="button secondary" hidden>发起配对</button>
+        <button id="console-connection-cancel" type="button" class="button text-button" hidden>取消待确认配对</button>
+      </div>
+      <form id="console-connection-code-form" class="connection-code-form" hidden>
+        <div class="form-field">
+          <label for="console-connection-code">PS5 屏幕上的六位配对码</label>
+          <input id="console-connection-code" type="text" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="off" placeholder="000000" required>
+          <p class="field-hint">保留开头的 0。错误配对码会使主机生成新码，请重新查看屏幕。</p>
+        </div>
+        <button id="console-connection-confirm" type="submit" class="button primary" disabled>确认配对码</button>
+      </form>
+      <details class="connection-network-help">
+        <summary>端口与连接排查</summary>
+        <p>NAS 需要访问 PS5 的 TCP 9120（Helper）；载入 Helper 时使用 PS5 的 TCP 9021（ELF 加载器）。安装时 PS5 还需要反向访问 NAS 的 TCP 19113。端口可达只代表网络连接，最终以“主机已就绪”为准。</p>
+        <p>如果 Helper 能响应但配对关闭，请在已配对的 PS5Upload 客户端或主机端页面允许新设备，再点击“发起配对”。请保持现有身份文件，勿通过重置身份处理连接失败。</p>
+      </details>
     </div>
-    <footer class="dialog-footer"><p id="console-connection-saved" role="status"></p><button type="button" class="button secondary" data-close-dialog="console-connection-dialog">关闭</button><button id="console-connection-save" type="button" class="button primary" disabled>保存并使用此主机</button></footer>
+    <footer class="dialog-footer">
+      <p id="console-connection-saved" role="status"></p>
+      <button type="button" class="button secondary" data-close-dialog="console-connection-dialog">关闭</button>
+      <button id="console-connection-save" type="button" class="button primary" disabled>保存并使用此主机</button>
+    </footer>
   </dialog>
-  <dialog id="cloud-auth-dialog" class="cloud-auth-dialog" aria-labelledby="cloud-auth-title"><header class="dialog-header"><div><p class="eyebrow">CONNECT YOUR ACCOUNT</p><h2 id="cloud-auth-title">账号授权</h2></div><button type="button" class="icon-button" data-close-dialog="cloud-auth-dialog" aria-label="关闭授权窗口"><span data-icon="close"></span></button></header><div class="dialog-body"><p id="cloud-auth-description" class="field-hint"></p><label id="cloud-auth-consent" class="checkbox-label cloud-auth-consent"><input id="cloud-auth-accepted" type="checkbox"><span>我已阅读并同意：仅在自己信任的设备上授权；先备份重要文件并核对操作；不公开授权凭据；可在官方客户端撤销授权。</span></label><div id="cloud-auth-error" class="notice error-notice" role="alert" hidden></div><div id="cloud-auth-status" class="notice" role="status">请先阅读并勾选授权须知。</div><p id="cloud-auth-message" class="cloud-auth-message"></p><a id="cloud-auth-link" class="button primary cloud-auth-link" target="_blank" rel="noopener noreferrer" hidden>打开官方授权页面<span data-icon="external"></span></a><p id="cloud-auth-expiry" class="field-hint"></p><form id="cloud-auth-code-form" hidden><div class="form-field"><label for="cloud-auth-code">一次性授权码</label><input id="cloud-auth-code" type="password" maxlength="2048" autocomplete="off" placeholder="粘贴飞牛授权页面返回的 code"><p class="field-hint">仅用于本次授权，提交后立即清空输入。</p></div><button id="cloud-auth-code-submit" type="submit" class="button primary">提交授权码</button></form><p class="field-hint">飞牛首次授权若要求凭据存储确认，请按返回提示在 NAS 完成后再重试。关闭窗口不会撤销已授予的权限，未完成的授权可稍后继续。</p></div><footer class="dialog-footer"><button id="cloud-auth-cancel" type="button" class="button secondary" hidden>取消本次授权</button><button id="cloud-auth-check" type="button" class="button secondary" hidden>已在百度完成授权，检查一次</button><button id="cloud-auth-start" type="button" class="button primary" disabled>生成授权链接</button></footer></dialog>
-  <dialog id="share-dialog" class="drawer-dialog" aria-labelledby="share-dialog-title"><header class="drawer-header"><div><p class="eyebrow">BROWSE & DOWNLOAD</p><h2 id="share-dialog-title">选择安装包或压缩包</h2><p id="share-game-title"></p></div><button type="button" class="icon-button" data-close-dialog="share-dialog" aria-label="关闭文件浏览"><span data-icon="close"></span></button></header><div class="drawer-body"><div class="share-origin"><span class="share-origin-mark" data-icon="cloud"></span><div><strong>百度网盘</strong><span id="share-password-label"></span></div><a id="share-external-link" class="icon-button" target="_blank" rel="noopener noreferrer" aria-label="在新页面打开百度网盘分享"><span data-icon="external"></span></a></div><div id="share-error" class="notice error-notice" role="alert" hidden></div><nav id="share-breadcrumbs" class="file-breadcrumbs" aria-label="文件夹路径"></nav><div class="file-list-heading"><span>文件名称</span><span>大小</span></div><div id="share-file-list" class="file-list" aria-live="polite"></div><div class="file-pagination"><button id="file-prev-page" type="button" class="button text-button" disabled><span data-icon="chevron-left"></span>上一页</button><span id="file-page-label">第 1 页</span><button id="file-next-page" type="button" class="button text-button" disabled>下一页<span data-icon="chevron-right"></span></button></div><div class="file-format-note"><span data-icon="info"></span><p>支持原始 PKG / FPKG，以及可识别的 RAR、7z、ZIP 压缩包和分卷。选择整组后下载到 NAS，校验并解压其中的安装包。</p></div></div><footer class="drawer-footer"><div id="file-selection" class="file-selection"><span class="selection-check" data-icon="package"></span><div><strong id="selected-filename">尚未选择安装包</strong><span id="selected-filesize">可跨目录多选 PKG / FPKG 或整组压缩包</span></div><button id="selection-clear-button" type="button" class="button text-button" hidden>清空</button></div><ol id="share-selection-list" class="share-selection-list" aria-label="已选项目与下载顺序" hidden></ol><p id="share-selection-note" class="share-selection-note">选择会跨目录和分页保留。</p><div id="archive-password-field" class="form-field archive-password-field" hidden><label for="archive-password">解压密码 <span class="optional">选填</span></label><input id="archive-password" type="password" maxlength="256" autocomplete="new-password" placeholder="无密码则留空" aria-describedby="archive-password-hint"><p id="archive-password-hint" class="field-hint">用于本次选中的所有压缩包，与网盘提取码不同。密码不同的压缩包请分批提交。</p></div><p id="job-submit-error" class="field-error" role="alert" hidden></p><div class="drawer-actions"><button id="download-only-button" type="button" class="button secondary" disabled><span data-icon="download"></span>仅下载</button><button id="download-install-button" type="button" class="button primary" disabled>下载并安装<span data-icon="arrow-right"></span></button></div><p id="drawer-retention-note" class="drawer-retention-note">安装成功后保留 24 小时</p></footer></dialog>
+
+  <dialog id="cloud-auth-dialog" class="modal-dialog cloud-auth-dialog" aria-labelledby="cloud-auth-title">
+    <header class="dialog-header">
+      <div><p class="eyebrow">CONNECT YOUR ACCOUNT</p><h2 id="cloud-auth-title">账号授权</h2></div>
+      <button type="button" class="icon-button" data-close-dialog="cloud-auth-dialog" aria-label="关闭授权窗口"><span data-icon="close"></span></button>
+    </header>
+    <div class="dialog-body">
+      <p id="cloud-auth-description" class="field-hint"></p>
+      <label id="cloud-auth-consent" class="checkbox-label cloud-auth-consent">
+        <input id="cloud-auth-accepted" type="checkbox">
+        <span>我已阅读并同意：仅在自己信任的设备上授权；先备份重要文件并核对操作；不公开授权凭据；可在官方客户端撤销授权。</span>
+      </label>
+      <div id="cloud-auth-error" class="notice error-notice" role="alert" hidden></div>
+      <div id="cloud-auth-status" class="notice" role="status">请先阅读并勾选授权须知。</div>
+      <p id="cloud-auth-message" class="cloud-auth-message"></p>
+      <a id="cloud-auth-link" class="button primary cloud-auth-link" target="_blank" rel="noopener noreferrer" hidden>打开官方授权页面<span data-icon="external"></span></a>
+      <p id="cloud-auth-expiry" class="field-hint"></p>
+      <form id="cloud-auth-code-form" hidden>
+        <div class="form-field">
+          <label for="cloud-auth-code">一次性授权码</label>
+          <input id="cloud-auth-code" type="password" maxlength="2048" autocomplete="off" placeholder="粘贴飞牛授权页面返回的 code">
+          <p class="field-hint">仅用于本次授权，提交后立即清空输入。</p>
+        </div>
+        <button id="cloud-auth-code-submit" type="submit" class="button primary">提交授权码</button>
+      </form>
+      <p class="field-hint">飞牛首次授权若要求凭据存储确认，请按返回提示在 NAS 完成后再重试。关闭窗口不会撤销已授予的权限，未完成的授权可稍后继续。</p>
+    </div>
+    <footer class="dialog-footer">
+      <button id="cloud-auth-cancel" type="button" class="button secondary" hidden>取消本次授权</button>
+      <button id="cloud-auth-check" type="button" class="button secondary" hidden>已在百度完成授权，检查一次</button>
+      <button id="cloud-auth-start" type="button" class="button primary" disabled>生成授权链接</button>
+    </footer>
+  </dialog>
+
+  <!-- ===================== WIDE SPLIT-PANE SHARE & INSTALL PLAN DRAWER ===================== -->
+  <dialog id="share-dialog" class="drawer-dialog" aria-labelledby="share-dialog-title">
+    <header class="drawer-header">
+      <div class="drawer-header-main">
+        <p class="eyebrow">BROWSE &amp; INSTALL PLAN</p>
+        <h2 id="share-dialog-title">选择本体、升级补丁和 DLC</h2>
+        <p id="share-game-title"></p>
+      </div>
+      <button type="button" class="icon-button" data-close-dialog="share-dialog" aria-label="关闭文件浏览"><span data-icon="close"></span></button>
+    </header>
+    <div class="drawer-split">
+      <div class="drawer-body">
+        <div class="share-origin">
+          <span class="share-origin-mark" data-icon="cloud"></span>
+          <div class="share-origin-info">
+            <strong>百度网盘</strong>
+            <span id="share-password-label"></span>
+          </div>
+          <button id="share-copy-password" type="button" class="button text-button" hidden>复制提取码</button>
+          <a id="share-external-link" class="icon-button" target="_blank" rel="noopener noreferrer" aria-label="在新页面打开百度网盘分享" title="在新页面打开百度网盘分享"><span data-icon="external"></span></a>
+        </div>
+        <div id="share-error" class="notice error-notice" role="alert" hidden></div>
+        <nav id="share-breadcrumbs" class="file-breadcrumbs" aria-label="文件夹路径"></nav>
+        <div id="share-browser-toolbar" class="share-browser-toolbar" hidden>
+          <div class="segmented share-view-tabs" role="group" aria-label="切换浏览视图">
+            <button id="share-view-tree" type="button" class="selected" aria-pressed="true">目录树</button>
+            <button id="share-view-grouped" type="button" aria-pressed="false">按类型汇总</button>
+          </div>
+          <div class="share-browser-actions">
+            <button id="share-expand-all" type="button" class="button text-button" hidden>展开子目录</button>
+            <button id="share-collapse-all" type="button" class="button text-button" hidden>全部收起</button>
+          </div>
+          <label class="search-field share-filter-field">
+            <span data-icon="search"></span>
+            <span class="sr-only">筛选已展开文件</span>
+            <input id="share-file-filter" type="search" placeholder="筛选文件名…" autocomplete="off">
+          </label>
+        </div>
+        <div id="share-scan-status" class="share-scan-status" role="status" aria-live="polite" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="share-scan-text"></span>
+          <button id="share-scan-stop" type="button" class="button text-button">停止</button>
+        </div>
+        <div class="file-list-heading"><span>文件名称</span><span>大小</span></div>
+        <div id="share-file-list" class="file-list" aria-live="polite"></div>
+        <div class="file-pagination">
+          <button id="file-prev-page" type="button" class="button text-button" disabled><span data-icon="chevron-left"></span>上一页</button>
+          <span id="file-page-label">第 1 页</span>
+          <button id="file-next-page" type="button" class="button text-button" disabled>下一页<span data-icon="chevron-right"></span></button>
+        </div>
+        <div class="file-format-note">
+          <span data-icon="info"></span>
+          <p>支持原始 PKG / FPKG，以及可识别的 RAR、7z、ZIP 压缩包和分卷。选择整组后下载到 NAS，校验并解压其中的安装包。</p>
+        </div>
+      </div>
+
+      <footer class="drawer-footer">
+        <div id="file-selection" class="file-selection">
+          <span class="selection-check" data-icon="package"></span>
+          <div>
+            <strong id="selected-filename">尚未选择安装包</strong>
+            <span id="selected-filesize">可跨目录多选 PKG / FPKG 或整组压缩包</span>
+          </div>
+          <button id="selection-clear-button" type="button" class="button text-button" hidden>清空</button>
+        </div>
+        <ol id="share-selection-list" class="share-selection-list" aria-label="已选内容与安装顺序" hidden></ol>
+        <div class="drawer-footer-bottom">
+          <p id="share-selection-note" class="share-selection-note">跨目录选择游戏本体、升级补丁和 DLC，确认类型后组成一个安装计划。</p>
+          <div id="archive-password-field" class="form-field archive-password-field" hidden>
+            <label for="archive-password">解压密码 <span class="optional">选填</span></label>
+            <input id="archive-password" type="password" maxlength="256" autocomplete="new-password" placeholder="无密码则留空" aria-describedby="archive-password-hint">
+            <p id="archive-password-hint" class="field-hint">用于本次选中的所有压缩包，与网盘提取码不同。密码不同的压缩包请分批提交。</p>
+          </div>
+          <p id="job-submit-error" class="field-error" role="alert" hidden></p>
+          <div class="drawer-actions">
+            <button id="download-only-button" type="button" class="button secondary" disabled><span data-icon="download"></span>仅下载</button>
+            <button id="download-install-button" type="button" class="button primary" disabled>下载并安装<span data-icon="arrow-right"></span></button>
+          </div>
+          <p id="drawer-retention-note" class="drawer-retention-note">安装成功后保留 24 小时</p>
+        </div>
+      </footer>
+    </div>
+  </dialog>
 
   <dialog id="package-choice-dialog" class="modal-dialog package-choice-dialog" aria-labelledby="package-choice-title">
-    <form id="package-choice-form"><header class="dialog-header"><div><span class="eyebrow">CHOOSE A PACKAGE</span><h2 id="package-choice-title">选择压缩包中的安装包</h2></div><button type="button" class="icon-button" data-close-dialog="package-choice-dialog" aria-label="关闭安装包选择"><span data-icon="close"></span></button></header>
-      <div class="dialog-body"><p id="package-choice-game" class="archive-dialog-game"></p><p id="package-choice-note" class="dialog-intro"></p><div id="package-choice-list" class="package-choice-list" role="radiogroup" aria-labelledby="package-choice-title"></div><p id="package-choice-error" class="field-error" role="alert" hidden></p></div>
-      <footer class="dialog-footer"><button type="button" class="button secondary" data-close-dialog="package-choice-dialog">稍后选择</button><button id="package-choice-submit" type="submit" class="button primary" disabled>解压所选安装包</button></footer>
+    <form id="package-choice-form">
+      <header class="dialog-header">
+        <div><span class="eyebrow">CHOOSE A PACKAGE</span><h2 id="package-choice-title">选择压缩包中的安装包</h2></div>
+        <button type="button" class="icon-button" data-close-dialog="package-choice-dialog" aria-label="关闭安装包选择"><span data-icon="close"></span></button>
+      </header>
+      <div class="dialog-body">
+        <p id="package-choice-game" class="archive-dialog-game"></p>
+        <p id="package-choice-note" class="dialog-intro"></p>
+        <div id="package-choice-list" class="package-choice-list" role="group" aria-labelledby="package-choice-title"></div>
+        <p id="package-choice-error" class="field-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="button secondary" data-close-dialog="package-choice-dialog">稍后选择</button>
+        <button id="package-choice-submit" type="submit" class="button primary" disabled>解压所选安装包</button>
+      </footer>
     </form>
   </dialog>
+
+  <dialog id="reuse-base-dialog" class="modal-dialog package-choice-dialog" aria-labelledby="reuse-base-title">
+    <form id="reuse-base-form">
+      <header class="dialog-header">
+        <div><span class="eyebrow">USE INSTALLED BASE GAME</span><h2 id="reuse-base-title">使用已安装本体</h2></div>
+        <button type="button" class="icon-button" data-close-dialog="reuse-base-dialog" aria-label="关闭本体选择"><span data-icon="close"></span></button>
+      </header>
+      <div class="dialog-body">
+        <p id="reuse-base-game" class="archive-dialog-game"></p>
+        <p class="dialog-intro">选择这个游戏在 PS5 上已安装的本体。确认后会核对登记信息和本体文件，跳过本体下载、解压与传输，并继续后续补丁和 DLC。请核对游戏名称及 Title ID。</p>
+        <button id="reuse-base-refresh" type="button" class="button text-button"><span data-icon="refresh"></span>刷新已安装游戏</button>
+        <div id="reuse-base-list" class="package-choice-list" role="radiogroup" aria-labelledby="reuse-base-title"></div>
+        <p id="reuse-base-error" class="field-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="button secondary" data-close-dialog="reuse-base-dialog">取消</button>
+        <button id="reuse-base-submit" type="submit" class="button primary" disabled>确认复用，跳过本体下载</button>
+      </footer>
+    </form>
+  </dialog>
+
   <dialog id="archive-retry-dialog" class="modal-dialog" aria-labelledby="archive-retry-title">
-    <form id="archive-retry-form"><header class="dialog-header"><div><span class="eyebrow">ARCHIVE PASSWORD</span><h2 id="archive-retry-title">修改解压密码并重试</h2></div><button type="button" class="icon-button" data-close-dialog="archive-retry-dialog" aria-label="关闭解压密码修改"><span data-icon="close"></span></button></header>
-      <div class="dialog-body"><p id="archive-retry-game" class="archive-dialog-game"></p><div class="form-field"><label for="archive-retry-password">新的解压密码</label><input id="archive-retry-password" type="password" maxlength="256" autocomplete="new-password" placeholder="留空表示清空原密码" aria-describedby="archive-retry-hint"><p id="archive-retry-hint" class="field-hint">提交会替换这项任务原有的解压密码。留空将清空原密码；若要沿用原密码，请关闭此窗口并使用任务上的“重试”。</p></div><p id="archive-retry-error" class="field-error" role="alert" hidden></p></div>
-      <footer class="dialog-footer"><button type="button" class="button secondary" data-close-dialog="archive-retry-dialog">取消</button><button id="archive-retry-submit" type="submit" class="button primary">更新密码并重试</button></footer>
+    <form id="archive-retry-form">
+      <header class="dialog-header">
+        <div><span class="eyebrow">ARCHIVE PASSWORD</span><h2 id="archive-retry-title">修改解压密码并重试</h2></div>
+        <button type="button" class="icon-button" data-close-dialog="archive-retry-dialog" aria-label="关闭解压密码修改"><span data-icon="close"></span></button>
+      </header>
+      <div class="dialog-body">
+        <p id="archive-retry-game" class="archive-dialog-game"></p>
+        <div class="form-field">
+          <label for="archive-retry-password">新的解压密码</label>
+          <input id="archive-retry-password" type="password" maxlength="256" autocomplete="new-password" placeholder="留空表示清空原密码" aria-describedby="archive-retry-hint">
+          <p id="archive-retry-hint" class="field-hint">提交会替换这项任务原有的解压密码。留空将清空原密码；若要沿用原密码，请关闭此窗口并使用任务上的“重试”。</p>
+        </div>
+        <p id="archive-retry-error" class="field-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="button secondary" data-close-dialog="archive-retry-dialog">取消</button>
+        <button id="archive-retry-submit" type="submit" class="button primary">更新密码并重试</button>
+      </footer>
     </form>
   </dialog>
 

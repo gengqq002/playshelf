@@ -1,4 +1,11 @@
-# v0.2.0 分发与发布检查
+# v0.3.0 分发与发布检查
+
+## v0.3.0 安装计划与网盘资源
+
+- 同一百度分享可跨目录选择本体、升级补丁和 DLC，按顺序安装并显示每项结果。已有本体可核验复用。一个归档内可选择多个 DLC，全部核验成功后按保留策略清理 NAS 缓存。
+- 修正部分 PS5 DLC 被误判为本体、安装文件长度与外层包不一致时核验失败，以及归档任务失败后仍显示处理中的问题。
+- “我的网盘 · PS5”可浏览百度 CLI 或飞牛百度账号中的已有文件。浏览分享和飞牛下载可以使用不同的百度账号。新增大饼妙妙屋 PS5 目录支持。
+- 新安装可使用 [Docker Hub](https://hub.docker.com/r/gengqq002/playshelf) 或 [GitHub Release 中的 deploy.tar.gz](https://github.com/gengqq002/playshelf/releases/tag/v0.3.0)。从旧镜像升级需同步更新镜像仓库地址。[部署与升级说明](DEPLOYMENT.md)
 
 ## v0.2.0 资源搜索与同步
 
@@ -18,7 +25,7 @@
 
 ## 分发内容
 
-当前公共镜像版本为 `ghcr.io/gengqq002/playshelf:0.2.0`，平台为 Linux `amd64`。[GitHub 源码仓库](https://github.com/gengqq002/playshelf)与 Docker 镜像均公开；浏览源码和拉取镜像无需登录或访问令牌。
+Linux `amd64` 镜像为 `docker.io/gengqq002/playshelf:0.3.0`。滚动标签为 `docker.io/gengqq002/playshelf:latest`。部署包默认使用固定版本。[GitHub 源码仓库](https://github.com/gengqq002/playshelf)
 
 | 镜像内路径 | 内容 |
 |---|---|
@@ -28,7 +35,7 @@
 
 源码包不含 `.git` 历史、安装者账号、数据库、主机身份、运行报告、下载文件或封面缓存，也不是所有第三方二进制的完整对应源码。第三方固定版本来源与分发义务见 [许可说明](../THIRD_PARTY_NOTICES.md)。
 
-发布是否完成，以标签可被**未登录客户端拉取**、镜像架构和摘要核验结果为准。构建或推送成功本身不足以证明 GHCR 包已公开。
+发布是否完成，以标签可被**未登录客户端拉取**、镜像架构和摘要核验结果为准。核对 Docker Hub 上版本标签和 `latest` 指向同一镜像，并核对发布页的部署包与镜像内文件一致。
 
 ## 每位安装者独立初始化
 
@@ -45,7 +52,7 @@ python3 scripts/audit_release.py --repo . --history
 python3 scripts/audit_release.py --repo . --include-untracked --bundle dist/source.tar.gz
 ```
 
-正式构建可用 `python3 scripts/make_release.py --version 0.2.0 --include-untracked` 一起生成源码包、部署包和 `dist/SHA256SUMS`。该脚本使用相同的源码审计，并先在临时目录完成两个包后替换输出，支持开发时重新生成。
+正式构建可用 `python3 scripts/make_release.py --version 0.3.0 --include-untracked` 一起生成源码包、部署包和 `dist/SHA256SUMS`。该脚本使用相同的源码审计，并先在临时目录完成两个包后替换输出，支持开发时重新生成。
 
 脚本检查受跟踪文件和所有可达 Git 提交中的凭据、分享链接、非示例设备地址、数据库和运行资料。报告只包含文件、提交、行号和类型，不输出敏感值。明确的合成测试值不当作真实账号；测试中的非标准私网示例标为 `review`，需要人工复核。
 
@@ -58,8 +65,8 @@ python3 scripts/audit_release.py --repo . --include-untracked --bundle dist/sour
 从干净基础镜像构建。CA 只使用 Ubuntu 官方 `ca-certificates` 包，不复制构建机或 NAS 私有信任根。
 
 ```sh
-docker save ghcr.io/gengqq002/playshelf:0.2.0 -o dist/playshelf-0.2.0-image.tar
-python3 scripts/audit_release.py --image-only --image-tar dist/playshelf-0.2.0-image.tar
+docker save docker.io/gengqq002/playshelf:0.3.0 -o dist/playshelf-0.3.0-image.tar
+python3 scripts/audit_release.py --image-only --image-tar dist/playshelf-0.3.0-image.tar
 ```
 
 审计覆盖每个历史层、镜像配置／环境变量和可检查的嵌套 tar／zip。不能只看最终文件系统，因为被后续层删除的文件仍可能留在旧层。归档不解压到宿主；不可读归档或扫描限制会明确报告，不能当作扫描成功。
@@ -74,6 +81,6 @@ python3 scripts/audit_release.py --image-only --image-tar dist/playshelf-0.2.0-i
 - 两个全新实例生成不同的管理员密钥和存储标记，重启同一实例保持原值；报告不打印密钥。
 - 网盘未授权、PS5 未配置／未就绪；任务、资源库和已采集封面为空。公开默认站点配置与用户历史分开核对。
 - 目录缺失或权限不足时明确失败，不创建替代下载目录；核对数据库、密钥和授权目录权限。
-- 从镜像取出部署包和源码包，核对结构与内容，再以未登录 GHCR 的客户端验证拉取。
+- 从镜像取出部署包和源码包，核对结构与内容，再以未登录 Docker Hub 的客户端验证拉取。
 
 这些项目及回归测试通过后，再公布镜像摘要和安装入口。发布验证不需要复用开发者百度账号、连接其 PS5 或下载真实游戏。

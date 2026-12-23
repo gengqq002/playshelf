@@ -104,7 +104,7 @@ class CleanupTests(unittest.TestCase):
 
     def test_hashing_releases_control_lock_but_claim_blocks_manual_actions(self):
         job, final = self.installed()
-        self.app.db.update(job["id"], cleanup_at=0)
+        self.app.db.update(job["id"], cleanup_at=0, cleanup_file_proofs={})
         self.assertEqual(self.app.public_job(self.app.db.get_job(job["id"]))["cleanup_state"], "pending")
         entered, release = threading.Event(), threading.Event()
         original = self.app._reuse_download
@@ -208,7 +208,7 @@ class CleanupTests(unittest.TestCase):
 
     def test_shutdown_cancels_hashing_and_joins_cleanup_worker(self):
         job, final = self.installed()
-        self.app.db.update(job["id"], cleanup_at=0)
+        self.app.db.update(job["id"], cleanup_at=0, cleanup_file_proofs={})
         entered = threading.Event()
         def wait_for_shutdown(path, *, cancel=None, **kwargs):
             entered.set()

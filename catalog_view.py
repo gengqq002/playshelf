@@ -38,6 +38,21 @@ def _unique(values):
     return list(dict.fromkeys(values))
 
 
+def _is_manual_resource(item):
+    """Keep legacy hand-added links visible without inventing format evidence."""
+    if item.get("source_id"):
+        return False
+    kind = _clean(item.get("source_kind"), 80).casefold()
+    name = _clean(item.get("source_name"), 200)
+    if kind and kind != "manual":
+        return False
+    if name and name != "手动添加":
+        return False
+    # Older add_catalog rows have neither provenance field. An optional source
+    # webpage is user metadata too, so its presence does not make a link scraped.
+    return True
+
+
 def _legacy_labels(item):
     label = _clean(item.get("option_label"))
     if not label:
@@ -155,12 +170,16 @@ def classify_variant(item):
     if not isinstance(item, dict):
         raise TypeError("catalog item must be an object")
     value = copy.deepcopy(item)
+    value["is_manual_resource"] = _is_manual_resource(item)
     link = resource_link(item.get("share_url"), allow_direct=item.get("provider") == "direct")
     if link:
         value["provider"] = link["provider"]
         value["share_url"] = link["share_url"]
         if not value.get("share_pwd"):
             value["share_pwd"] = link["share_pwd"]
+    elif (item.get("provider") == "source" and item.get("source_kind") == "dabings"
+          and item.get("source_resolve_required") is True and item.get("source_remote_id")):
+        value["provider"] = "source"
     elif item.get("provider") != "torrent" or not re.fullmatch(r"/api/catalog/torrents/[0-9a-f]{64}", str(item.get("share_url") or "")):
         value["provider"] = ""
     labels = _evidence(item)
@@ -227,6 +246,7 @@ def _merge_variant(previous, incoming):
     # The same share may be mentioned under several format options or sources.
     # Union actual scoped evidence without promoting a page-wide format list.
     merged = previous
+    merged["is_manual_resource"] = bool(previous.get("is_manual_resource") or incoming.get("is_manual_resource"))
     formats = set(previous["package_formats"]) | set(incoming["package_formats"])
     unsupported = _unique(previous["unsupported_formats"] + incoming["unsupported_formats"])
     deliveries = {previous["delivery"], incoming["delivery"]}
@@ -318,6 +338,7 @@ def build_catalog_view(items):
         group["title_ids"] = _unique(identifier for v in group["variants"] for identifier in v.get("title_ids", []))
         group["variant_count"] = len(group["variants"])
         group["providers"] = _unique(v["provider"] for v in group["variants"] if v["provider"])
+        group["is_manual_resource"] = any(v["is_manual_resource"] for v in group["variants"])
         counts["variants"] += group["variant_count"]
         games.append(group)
     counts["games"] = len(games)

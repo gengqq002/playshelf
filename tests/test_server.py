@@ -181,7 +181,7 @@ class StoreCase(unittest.TestCase):
         self.assertEqual(job["transfer"]["bytes"], len(PAYLOAD))
         self.assertGreater(job["cleanup_at"], time.time() + 86390)
         target = self.baidu.transfer_calls[0][3]
-        self.assertTrue(target.startswith("/apps/bdpan/ps5-store/"))
+        self.assertTrue(target.startswith("/apps/bdpan/PS5/"))
         self.assertFalse(target.endswith("/"))
         _, final, _ = self.app.job_paths(job)
         self.assertEqual(final.read_bytes(), PAYLOAD)
@@ -253,6 +253,134 @@ class StoreCase(unittest.TestCase):
         self.assertIn("MD5", job["error"])
         self.assertFalse(self.engine.install_calls)
         self.assertFalse(self.app.job_paths(job)[1].exists())
+
+    def test_encoded_baidu_identifier_requires_an_independent_package_proof(self):
+        from package_integrity import PackageIntegrityError
+
+        raw = "000000000g" + "0" * 22
+        encoded = {"md5_raw": raw, "md5_encoding": "baidu_obfuscated",
+                   "md5": server.normalize_baidu_md5(raw)}
+        self.baidu.actual_file.update(encoded)
+        cloud_files = self.baidu.cloud_files
+        self.baidu.cloud_files = lambda target: [{**cloud_files(target)[0], **encoded}]
+        for valid in (False, True):
+            with self.subTest(valid=valid):
+                job_id = self.new_job(mode="download")
+                def inspect(path, *, progress, cancel):
+                    self.assertEqual(Path(path).read_bytes(), PAYLOAD)
+                    cancel()
+                    progress(120, 120)
+                    if not valid:
+                        raise PackageIntegrityError("安装包未通过完整镜像校验")
+                    return {"method": "ps5_fih_full", "ok": True, "checks": 12,
+                            "verified_bytes": 120, "content_id": "TEST01234"}
+                with patch("package_integrity.verify_fih", side_effect=inspect) as verifier:
+                    self.app.run_job(job_id)
+                verifier.assert_called_once()
+                job = self.app.db.get_job(job_id)
+                self.assertEqual(job["phase"], "ready_to_install" if valid else "failed", job["error"])
+                _, final, temporary = self.app.job_paths(job)
+                self.assertEqual(final.exists(), valid)
+                self.assertEqual(temporary.exists(), not valid)
+                self.assertEqual(bool(job.get("download_verified")), valid)
+                if valid:
+                    self.assertEqual(self.app.public_job(job)["verification_method"], "package_integrity")
+                    self.assertNotEqual(job["local_md5"], job["cloud_file"]["md5"])
+                    self.assertEqual(job["local_md5"], hashlib.md5(PAYLOAD).hexdigest())
+
+    def test_plain_or_malformed_checksum_cannot_fall_back_to_package_check(self):
+        raw = "000000000g" + "0" * 22
+        encoded = {"md5_raw": raw, "md5_encoding": "baidu_obfuscated",
+                   "md5": server.normalize_baidu_md5(raw)}
+        cases = [({"md5": "1" * 32}, encoded), (encoded, {"md5": "1" * 32}),
+                 ({}, {"md5": "1" * 32}), ({}, {**encoded, "md5_raw": "bad"})]
+        for selected, cloud in cases:
+            with self.subTest(cloud=cloud), patch("package_integrity.verify_fih") as verify:
+                with self.assertRaises(server.StoreError):
+                    self.app._verify_download_checksum("unused", None, "0" * 32, selected, cloud)
+                verify.assert_not_called()
+
+    def encoded_fih_download(self):
+        raw = "000000000g" + "0" * 22
+        encoded = {"md5_raw": raw, "md5_encoding": "baidu_obfuscated",
+                   "md5": server.normalize_baidu_md5(raw)}
+        self.baidu.actual_file.update(encoded)
+        original = self.baidu.cloud_files
+        self.baidu.cloud_files = lambda target: [{**original(target)[0], **encoded}]
+        payload = b"\x7fFIH\x01\x00\x03\x00" + PAYLOAD[8:]
+        self.baidu.download_hook = lambda local, *_: Path(local).write_bytes(payload)
+        proof = {"method": "ps5_fih_full", "ok": True, "checks": 12,
+                 "verified_bytes": len(payload) - 256, "content_id": "CD0000-CDRR00001_00-CHIPANDDALEPS400",
+                 "scan_method": "single_pass", "file_size": len(payload), "hashed_bytes": len(payload),
+                 "md5": hashlib.md5(payload).hexdigest(), "sha256": hashlib.sha256(payload).hexdigest()}
+        return payload, proof
+
+    def test_encoded_fih_hashes_and_install_precheck_share_one_full_scan(self):
+        payload, proof = self.encoded_fih_download()
+        self.app._hash_cache_supported = True
+        job_id = self.new_job()
+        observed = []
+        def inspect(path, *, progress, cancel):
+            self.assertEqual(Path(path).read_bytes(), payload)
+            cancel()
+            progress(len(payload), len(payload))
+            observed.append(self.app.db.get_job(job_id)["verification"])
+            return proof
+        with patch("package_integrity.verify_fih", side_effect=inspect), patch("server.file_hashes") as hashes:
+            self.app.run_job(job_id)
+        hashes.assert_not_called()
+        job = self.app.db.get_job(job_id)
+        self.assertEqual(job["phase"], "completed", job.get("error"))
+        self.assertEqual(len(self.engine.install_calls), 1)
+        self.assertEqual(job["sha256"], proof["sha256"])
+        self.assertEqual(job["local_md5"], proof["md5"])
+        self.assertEqual(observed[0]["progress_scope"], "whole_file")
+        self.assertLess(observed[0]["percent"], 100)
+
+    def test_legacy_fih_helper_keeps_whole_file_hash_fallback(self):
+        payload, proof = self.encoded_fih_download()
+        legacy = {key: proof[key] for key in ("method", "ok", "checks", "verified_bytes", "content_id")}
+        job_id = self.new_job(mode="download")
+        with patch("package_integrity.verify_fih", return_value=legacy), patch("server.file_hashes", wraps=server.file_hashes) as hashes:
+            self.app.run_job(job_id)
+        self.assertEqual(hashes.call_count, 1)
+        job = self.app.db.get_job(job_id)
+        self.assertEqual(job["phase"], "ready_to_install", job.get("error"))
+        self.assertEqual(job["sha256"], hashlib.sha256(payload).hexdigest())
+
+    def test_fused_integrity_failure_keeps_partial_and_never_installs(self):
+        from package_integrity import PackageIntegrityError
+        self.encoded_fih_download()
+        job_id = self.new_job()
+        with patch("package_integrity.verify_fih", side_effect=PackageIntegrityError("数据块损坏")), patch("server.file_hashes") as hashes:
+            self.app.run_job(job_id)
+        hashes.assert_not_called()
+        job = self.app.db.get_job(job_id)
+        self.assertEqual(job["phase"], "failed")
+        self.assertFalse(job.get("download_verified"))
+        _, final, temporary = self.app.job_paths(job)
+        self.assertTrue(temporary.exists())
+        self.assertFalse(final.exists())
+        self.assertEqual(self.engine.install_calls, [])
+
+    def test_fused_proof_cannot_authorize_changed_file_or_different_content(self):
+        for change_file in (True, False):
+            with self.subTest(change_file=change_file):
+                payload, proof = self.encoded_fih_download()
+                job_id = self.new_job()
+                def inspect(path, **kwargs):
+                    if change_file:
+                        before = Path(path).stat()
+                        Path(path).write_bytes(payload[:-1] + b"x")
+                        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+                        return proof
+                    return {**proof, "content_id": "DIFFERENT_CONTENT"}
+                with patch("package_integrity.verify_fih", side_effect=inspect):
+                    self.app.run_job(job_id)
+                job = self.app.db.get_job(job_id)
+                self.assertEqual(job["phase"], "failed", job.get("error"))
+                self.assertFalse(job.get("install_attempted"))
+                self.assertFalse(self.engine.install_calls)
 
     def test_preflight_conflict_blocks_install(self):
         for state in ("unknown", "installed", "conflict", "version_conflict"):

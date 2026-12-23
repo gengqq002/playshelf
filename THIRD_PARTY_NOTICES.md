@@ -17,6 +17,12 @@ PlayShelf 是 NAS 商店服务及 Web 界面。当前安装实现通过本地 HT
 
 PS5Upload 的许可索引包括完整上游发行项目的组件，也包含本商店没有调用的功能。PlayShelf 未复制其桌面 Web UI 或 Noto 字体，也不使用单独的 `ps5upload-unrar`；本商店归档处理使用上表中的 7-Zip。
 
+## 安装包完整性校验器
+
+镜像中的 `/usr/local/bin/playshelf-verify-fih` 调用 PS5Upload 的 `ps5upload-fpkg` 流式校验函数，读取支持该校验的 PS5 安装包并核对块摘要。PlayShelf 还用 Python 检查包尾 SI 元数据中所有 ZIP 成员的 CRC。命令行适配代码随源码包提供，位于 `scripts/playshelf_verify_fih.rs`。校验器链接的 PS5Upload 代码采用 GPL-3.0-or-later。[PS5Upload 固定版本源码](https://github.com/phantomptr/ps5upload/tree/3c06c6a944f486e0ca7c6186070f3bfe09780012/engine/crates/ps5upload-fpkg)
+
+Docker 构建阶段使用 Rust 1.95.0，先核验上游提交、工作区的 AVA1 子模块提交和原始 `engine/Cargo.lock` 的 SHA-256，再应用随源码包提供的 `scripts/ps5upload-fused-verify.patch`，最后用 `cargo build --locked` 编译。该补丁在保留各项校验的前提下，把 PFS、CRC32C 和整文件 MD5/SHA-256 合并到一次顺序读取，并把锁文件已有的 `md-5` 0.11.0 加入校验器的直接依赖。原版安装引擎不受此补丁影响。运行镜像包含校验器、PS5Upload 许可和已下载 Rust 依赖提供的许可文本，后者位于 `/usr/local/share/licenses/playshelf-third-party/fih-crates/`。[上游锁文件](https://github.com/phantomptr/ps5upload/blob/3c06c6a944f486e0ca7c6186070f3bfe09780012/engine/Cargo.lock)
+
 ## 构建来源与完整性
 
 运行 `python3 scripts/prepare_build.py`，从上述官方发布位置准备 `build/`。脚本逐文件校验固定 SHA-256、使用正常 HTTPS 证书校验，已有文件摘要不符即停止；不会自动替换为最新版本，也不会运行下载得到的程序。`--verify-only` 可离线复查。
@@ -27,7 +33,7 @@ PS5Upload 的许可索引包括完整上游发行项目的组件，也包含本�
 
 镜像的 CA 证书来自 Ubuntu 官方 `ca-certificates` 软件包，并通过 APT 的发行版签名校验安装；不导出或复制构建机、开发者电脑或 NAS 的系统信任根。准备脚本的 `--ca-bundle` 只控制该次下载的 HTTPS 信任校验，不将所指定证书复制进镜像。
 
-PlayShelf v0.1.0 的公共镜像地址为 `ghcr.io/gengqq002/playshelf:0.1.0`，仅提供 Linux amd64。镜像在 `/usr/local/share/playshelf/source.tar.gz` 附带本项目该版本的源码包，在 `/opt/playshelf-deploy/deploy.tar.gz` 附带部署文件。GitHub 仓库保持私有不影响获取镜像中的这些文件。
+PlayShelf v0.3.0 的 [Docker Hub 镜像](https://hub.docker.com/r/gengqq002/playshelf) 为 `gengqq002/playshelf:0.3.0`，支持 Linux amd64。镜像在 `/usr/local/share/playshelf/source.tar.gz` 附带本项目该版本的源码包，在 `/opt/playshelf-deploy/deploy.tar.gz` 附带部署文件。也可从 [GitHub Releases](https://github.com/gengqq002/playshelf/releases/tag/v0.3.0) 获取这两个文件。
 
 本项目源码包不包含上游二进制的完整源码。上游固定版本源码入口列在上表，随镜像提供的许可位于 `/usr/local/share/licenses/` 和发行版 `/usr/share/doc/`。发布者仍需按每个上游组件的实际许可履行对应源码、版权声明及其他分发义务；不能把 PlayShelf 源码包当作所有第三方组件的对应源码。本清单不替代上游完整发行说明。
 

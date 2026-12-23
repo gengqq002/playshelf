@@ -67,9 +67,12 @@ class PackageProofTests(unittest.TestCase):
             self.app.run_job(job_id)
         job = self.app.db.get_job(job_id)
         self.assertEqual(job["phase"], "failed")
-        self.assertIn("发布前", job["error"])
+        self.assertIn("安装包发生变化", job["error"])
         self.assertFalse(job["download_verified"])
         self.assertEqual(self.engine.install_calls, [])
+        _, final, temporary = self.app.job_paths(job)
+        self.assertFalse(final.exists())
+        self.assertTrue(temporary.exists())
 
 
 class ArchiveProofTests(unittest.TestCase):

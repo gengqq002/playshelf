@@ -1,6 +1,7 @@
 """CLI/path contract tests only; no NAS, account or downloaded resources."""
 from pathlib import Path
 import copy
+import hashlib
 import os
 import subprocess
 import sys
@@ -143,6 +144,20 @@ class FnosReadClientTests(unittest.TestCase):
         with self.assertRaises(fn.FnosError):
             self.client.file_mkdir(REMOTE + "/operation")
 
+    def test_share_save_submits_only_selected_original_share_id(self):
+        url = "https://pan.baidu.com/s/1SyntheticShareForTests"
+        target = REMOTE + "/operation"
+        self.runner.response = None
+        self.client.share_save(url, target, "9007199254740993", password="abcd")
+        argv, _ = self.runner.calls[-1]
+        args = argv[argv.index("baidu-netdisk") + 1:]
+        self.assertEqual(args[:3], ["share-save", url, target])
+        self.assertEqual(args[args.index("--password") + 1], "abcd")
+        self.assertEqual(args[args.index("--fsid") + 1], "9007199254740993")
+        self.assertEqual(args.count("--fsid"), 1)
+        self.assertIn("--yes", args)
+        self.assertNotIn("--all", args)
+
 
 class FnosRunnerTests(unittest.TestCase):
     def test_null_is_allowed_only_for_explicit_mutation_mode(self):
@@ -216,6 +231,13 @@ class FakeFnos:
     def info(self, fsids, **kwargs):
         return {"errno": 0, "list": [{"fs_id": int(self.cloud["fs_id"]), "filename": self.cloud["name"],
                                       "path": self.cloud["path"], "size": self.cloud["size"], "isdir": 0}]}
+
+    def ls(self, path, *, page=1, **kwargs):
+        if page != 1 or path != self.cloud["path"].rsplit("/", 1)[0]:
+            return {"errno": 0, "list": []}
+        return {"errno": 0, "list": [{"fs_id": int(self.cloud["fs_id"]), "server_filename": self.cloud["name"],
+                                      "path": self.cloud["path"], "size": self.cloud["size"], "isdir": 0,
+                                      "md5": hashlib.md5(self.payload).hexdigest()}]}
 
     def local(self, remote):
         return self.mapping.local_root.joinpath(*Path(remote[len(str(self.mapping.remote_root)) + 1:]).parts)
@@ -313,6 +335,34 @@ class FnosDownloaderTests(unittest.TestCase):
         self.assertLess(self.samples[0]["percent"], 100)
         self.assertEqual(self.samples[-1]["bytes"], len(self.payload))
 
+    def test_share_save_tracks_fnos_owned_file_without_looking_up_cli_personal_id(self):
+        share = {"url": "https://pan.baidu.com/s/1SyntheticShareForTests", "password": "xY7q",
+                 "fs_id": self.cloud["fs_id"]}
+        self.client.cloud = {**self.cloud, "path": "/我的资源/" + self.cloud["name"], "fs_id": "777777"}
+        def accept(url, remote, fsid, **kwargs):
+            self.assertEqual((url, fsid, kwargs.get("password")), (share["url"], share["fs_id"], share["password"]))
+            return FakeFnos.submit_download(self.client, remote, self.client.cloud["fs_id"])
+        with patch.object(self.client, "info", side_effect=AssertionError("personal ID lookup")), \
+             patch.object(self.client, "share_save", create=True, side_effect=accept) as save_share:
+            receipt = self.run_download(share=share)
+            self.assertEqual(save_share.call_count, 1)
+        self.assertEqual(self.target.read_bytes(), self.payload)
+        self.assertEqual(self.record["cloud"]["fs_id"], share["fs_id"])
+        self.assertEqual(receipt["source_metadata"]["md5"], hashlib.md5(self.payload).hexdigest())
+        self.assertNotIn(share["password"], str(self.records))
+
+    def test_share_save_rejects_different_file_in_same_native_task_directory(self):
+        share = {"url": "https://pan.baidu.com/s/1SyntheticShareForTests", "password": "",
+                 "fs_id": self.cloud["fs_id"]}
+        self.client.cloud = {**self.cloud, "name": "different.rar", "path": "/我的资源/different.rar"}
+        with patch.object(self.client, "share_save", create=True,
+                          side_effect=lambda _, remote, fsid, **kw: self.client.submit_download(remote, fsid)):
+            with self.assertRaises(fn.FnosError) as error:
+                self.run_download(share=share)
+        self.assertEqual(error.exception.code, "task_mismatch")
+        self.assertEqual(len(self.client.submissions), 1)
+        self.assertFalse(self.target.exists())
+
     def test_nonfinite_or_invalid_speed_cannot_break_progress_json(self):
         for speed in (float("nan"), float("inf"), float("-inf"), -1, True, "unknown"):
             value = self.downloader._progress(self.cloud, {"speed": speed}, {"currentSize": 1})
@@ -365,6 +415,62 @@ class FnosDownloaderTests(unittest.TestCase):
         self.assertTrue(self.record["submit_attempted"])
         self.client.task_info = real_info
         self.run_download()
+        self.assertEqual(len(self.client.submissions), 1)
+
+    def test_running_detail_can_be_empty_before_binding_and_while_migrating_to_completed(self):
+        self.client.states = [3, 3, 3, 5]
+        self.downloader.discovery_timeout = 5
+        info = self.client.task_info
+        groups = []
+        def migrating(task_id, **kwargs):
+            groups.append(kwargs["state"])
+            response = info(task_id, **kwargs)
+            if len(groups) in {1, 3}:
+                self.assertEqual(bool(self.record.get("child_task_id")), len(groups) == 3)
+                self.assertFalse(self.target.exists())
+                response["list"] = []
+            return response
+        self.client.task_info = migrating
+        self.run_download()
+        self.assertEqual(groups, ["running", "running", "running", "completed"])
+        self.assertEqual(len(self.client.submissions), 1)
+        self.assertEqual(self.target.read_bytes(), self.payload)
+
+    def test_running_empty_detail_requires_matching_identity(self):
+        self.client.states = [3]
+        info = self.client.task_info
+        for key in ("fileTaskId", "targetPath", "name", "startFolderPath"):
+            for missing in (True, False):
+                def empty(task_id, **kwargs):
+                    response = {**info(task_id, **kwargs), "list": []}
+                    if missing:
+                        del response[key]
+                    else:
+                        response[key] = "unexpected"
+                    return response
+                self.client.task_info = empty
+                with self.subTest(key=key, missing=missing), self.assertRaises(fn.FnosError) as failure:
+                    self.run_download()
+                self.assertEqual(failure.exception.code, "task_mismatch")
+        self.assertFalse(self.target.exists())
+        self.assertEqual(len(self.client.submissions), 1)
+
+    def test_pending_empty_detail_honors_cancel_and_overall_timeout(self):
+        self.client.states = [3]
+        self.downloader.discovery_timeout = 10
+        event = threading.Event()
+        info = self.client.task_info
+        def empty(task_id, **kwargs):
+            event.set()
+            return {**info(task_id, **kwargs), "list": []}
+        self.client.task_info = empty
+        with self.assertRaises(fn.FnosCancelled):
+            self.run_download(cancel=event)
+        self.downloader.timeout = 0
+        with self.assertRaises(fn.FnosError) as failure:
+            self.run_download()
+        self.assertEqual(failure.exception.code, "timeout")
+        self.assertFalse(self.target.exists())
         self.assertEqual(len(self.client.submissions), 1)
 
     def test_empty_completed_detail_with_conflicting_identity_is_a_hard_failure(self):
@@ -503,6 +609,78 @@ class FnosDownloaderTests(unittest.TestCase):
             self.run_download()
         self.assertEqual(error.exception.code, "handoff_changed")
 
+    def test_completed_handoff_reuses_local_file_after_cloud_file_moves_or_disappears(self):
+        self.run_download()
+        with patch.object(self.client, "info", side_effect=AssertionError("old cloud file lookup")), \
+             patch.object(self.client, "ls", side_effect=AssertionError("old cloud directory lookup")), \
+             patch.object(self.client, "task_list", side_effect=AssertionError("completed native task lookup")):
+            receipt = self.run_download()
+        self.assertEqual(receipt["task_id"], "1")
+        self.assertTrue(receipt["verification_pending"])
+        self.assertNotIn("source_metadata", receipt)
+        self.assertEqual(self.target.read_bytes(), self.payload)
+        self.assertEqual(len(self.client.submissions), 1)
+        self.assertEqual(self.samples[-1]["percent"], 100)
+
+    def test_completed_handoff_still_rejects_changed_local_file_without_cloud_lookup(self):
+        self.run_download()
+        previous = self.target.stat()
+        self.target.write_bytes(b"x" * len(self.payload))
+        os.utime(self.target, ns=(previous.st_atime_ns, previous.st_mtime_ns + 1000000000))
+        with patch.object(self.client, "info", side_effect=AssertionError("old cloud lookup")), \
+             self.assertRaises(fn.FnosError) as error:
+            self.run_download()
+        self.assertEqual(error.exception.code, "handoff_changed")
+        self.assertEqual(len(self.client.submissions), 1)
+
+    def test_completed_handoff_requires_matching_persisted_operation(self):
+        self.run_download()
+        original = copy.deepcopy(self.record)
+        changes = {"operation_key": "another-task", "account_uk": "102",
+                   "cloud": {**self.cloud, "fs_id": "456"}, "temporary": str(self.root / "elsewhere"),
+                   "remote_dir": self.record["remote_dir"] + "-changed", "source_kind": "share"}
+        for key, value in changes.items():
+            self.record = {**copy.deepcopy(original), key: value}
+            with self.subTest(field=key), \
+                 patch.object(self.client, "info", side_effect=AssertionError("unmatched task cloud lookup")), \
+                 self.assertRaises(fn.FnosError) as error:
+                self.run_download()
+            self.assertEqual(error.exception.code, "state_mismatch")
+        self.assertEqual(self.target.read_bytes(), self.payload)
+        self.assertEqual(len(self.client.submissions), 1)
+
+    def test_completed_handoff_rechecks_account_and_mapping(self):
+        self.run_download()
+        self.client.account_uk = 102
+        with self.assertRaises(fn.FnosError) as error:
+            self.run_download()
+        self.assertEqual(error.exception.code, "account_mismatch")
+        self.client.account_uk = 101
+        with patch.object(self.downloader, "verify_mapping", side_effect=fn.FnosError("mapping changed", 409, "mapping")), \
+             self.assertRaises(fn.FnosError) as error:
+            self.run_download()
+        self.assertEqual(error.exception.code, "mapping")
+        self.assertEqual(len(self.client.submissions), 1)
+
+    def test_incomplete_handoff_and_first_download_still_require_cloud_source(self):
+        with patch.object(self.client, "info", return_value={"errno": 0, "list": []}), \
+             self.assertRaises(fn.FnosError) as error:
+            self.run_download()
+        self.assertEqual(error.exception.code, "source_missing")
+        self.assertEqual(self.client.submissions, [])
+        self.run_download()
+        complete = copy.deepcopy(self.record)
+        for incomplete in ({**complete, "phase": "handoff_intent"},
+                           {key: value for key, value in complete.items() if key != "handoff_final_identity"}):
+            self.record = copy.deepcopy(incomplete)
+            with self.subTest(phase=incomplete["phase"]), \
+                 patch.object(self.client, "info", return_value={"errno": 0, "list": []}), \
+                 self.assertRaises(fn.FnosError) as error:
+                self.run_download()
+            self.assertEqual(error.exception.code, "source_missing")
+        self.assertEqual(self.target.read_bytes(), self.payload)
+        self.assertEqual(len(self.client.submissions), 1)
+
     def test_restart_after_atomic_link_recovers_owned_handoff_without_resubmit(self):
         original_unlink = Path.unlink
         interrupted = [False]
@@ -517,6 +695,57 @@ class FnosDownloaderTests(unittest.TestCase):
         # only confirmed the already completed native task stopped.
         self.run_download()
         self.assertEqual(self.target.read_bytes(), self.payload)
+        self.assertEqual(len(self.client.submissions), 1)
+
+    def interrupt_after_source_unlink(self):
+        unlink = Path.unlink
+        def interrupt(path, *args, **kwargs):
+            result = unlink(path, *args, **kwargs)
+            if path.name == self.cloud["name"]:
+                raise RuntimeError("interrupted before handoff receipt")
+            return result
+        with patch.object(Path, "unlink", interrupt), self.assertRaisesRegex(RuntimeError, "before handoff"):
+            self.run_download()
+        self.assertTrue(self.record.get("handoff_identity"))
+        self.assertIsNone(self.record.get("handoff_final_identity"))
+        self.assertFalse((Path(self.record["stage_dir"]) / self.cloud["name"]).exists())
+
+    def test_recovery_after_unlink_accepts_recorded_single_link_without_submit(self):
+        self.interrupt_after_source_unlink()
+        receipt = self.run_download()
+        self.assertEqual(receipt["task_id"], "1")
+        self.assertEqual(len(self.client.submissions), 1)
+        self.assertTrue(self.record["handoff_final_identity"])
+        self.assertEqual(self.target.read_bytes(), self.payload)
+
+    def test_recovery_waits_for_link_count_to_settle(self):
+        self.interrupt_after_source_unlink()
+        alias = self.root / "delayed-unlink"
+        os.link(self.target, alias)
+        with patch.object(fn.time, "sleep", side_effect=lambda delay: alias.unlink()) as wait:
+            self.run_download()
+        wait.assert_called_once()
+        self.assertEqual(self.target.stat().st_nlink, 1)
+        self.assertEqual(self.record["phase"], "handed_off")
+        self.assertEqual(len(self.client.submissions), 1)
+
+    def test_recovery_refuses_persistent_extra_link_and_changed_target(self):
+        self.interrupt_after_source_unlink()
+        alias = self.root / "unrelated-link"
+        os.link(self.target, alias)
+        with patch.object(fn.time, "sleep"), self.assertRaises(fn.FnosError) as failure:
+            self.run_download()
+        self.assertEqual(failure.exception.code, "unsafe_file")
+        self.assertEqual(alias.read_bytes(), self.payload)
+        self.assertIsNone(self.record.get("handoff_final_identity"))
+        previous = self.target.stat()
+        self.target.unlink()
+        self.target.write_bytes(b"x" * len(self.payload))
+        os.utime(self.target, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        with self.assertRaises(fn.FnosError) as failure:
+            self.run_download()
+        self.assertEqual(failure.exception.code, "handoff_changed")
+        self.assertEqual(self.target.read_bytes(), b"x" * len(self.payload))
         self.assertEqual(len(self.client.submissions), 1)
 
 

@@ -160,12 +160,15 @@ class CacheManager:
         for job in jobs:
             if job["id"] in self.app.cleanup_jobs:
                 raise CacheError("自动清理正在核验此任务的缓存，请稍后刷新", 409)
+            # A skipped base reflects a local plan choice. Its downloader must
+            # independently confirm stop or handoff before residual deletion.
+            settled = {"handed_off"} if job["phase"] == "skipped" else {"paused", "stopped", "failed", "handed_off"}
             if job.get("download_backend") == "fnos" and any(
                     s.get("submit_attempted") and s.get("pause_confirmed") is not True
-                    and s.get("phase") not in {"paused", "stopped", "failed", "handed_off"}
+                    and s.get("phase") not in settled
                     for s in (job.get("fnos_downloads") or {}).values()):
                 raise CacheError("飞牛远端任务尚未确认停写，不能清理关联任务", 409)
-            if job["id"] in self.app.active_jobs or job["phase"] not in {"completed", "failed", "cancelled", "interrupted", "ready_to_install", "awaiting_package"}:
+            if job["id"] in self.app.active_jobs or job["phase"] not in {"completed", "skipped", "failed", "cancelled", "interrupted", "ready_to_install", "awaiting_package"}:
                 raise CacheError("包含正在使用或排队中的任务，不能清理", 409)
             if job.get("install_attempted") and not job.get("installation_verified"):
                 raise CacheError("主机安装结果未确认，缓存需保留以便核验", 409)
@@ -182,6 +185,8 @@ class CacheManager:
         critical = {directory, directory / job["filename"], directory / ".owner",
                     directory / ("." + job["filename"] + ".part")}
         values = [job.get("local_path"), job.get("extraction_temp")]
+        for member in job.get("package_bundle", []):
+            values.append((member.get("snapshot") or {}).get("local_path"))
         volumes = job.get("archive_files", [])
         if isinstance(volumes, list):
             for volume in volumes:
@@ -374,7 +379,9 @@ class CacheManager:
                      "total_bytes": sum(x["size"] for x in entries),
                      "file_count": sum(x["file_count"] for x in entries),
                      "warnings": ["这会删除选中的 NAS 本地文件，不能撤销。"]}
-            if any(j["phase"] != "completed" for j in jobs.values()):
+            if any(j["phase"] == "skipped" for j in jobs.values()):
+                value["warnings"].append("包含已复用本体的任务；仅清理跳过任务的残余缓存，保留任务记录，不影响主机现有本体。")
+            if any(j["phase"] not in {"completed", "skipped"} for j in jobs.values()):
                 value["warnings"].append("包含尚未安装成功的任务，清理后需要新建下载任务。")
             self.previews[token] = {**value, "manifests": manifests, "jobs": {k: v["updated_at"] for k, v in jobs.items()}}
             return value

@@ -14,7 +14,7 @@ from audit_release import audit_source, write_source_archive
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', default='0.2.0')
+    parser.add_argument('--version', default='0.3.0')
     parser.add_argument('--include-untracked', action='store_true')
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9.-]+)?', args.version):
@@ -32,7 +32,7 @@ def main():
     out.mkdir(exist_ok=True)
     deploy = {
         'compose.yaml': files['compose.release.yaml'],
-        '.env.example': files['.env.example'].replace(b'IMAGE_TAG=local', ('IMAGE_TAG='+args.version).encode()),
+        '.env.example': re.sub(rb'(?m)^IMAGE_TAG=[^\r\n]*', ('IMAGE_TAG='+args.version).encode(), files['.env.example']),
         'README.md': files['README.md'],
         'THIRD_PARTY_NOTICES.md': files['THIRD_PARTY_NOTICES.md'],
     }
