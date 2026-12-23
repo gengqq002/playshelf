@@ -41,6 +41,7 @@ jobs:
         run: |
           docker compose --env-file .env.example config --quiet
           docker compose --env-file .env.example -f compose.release.yaml config --quiet
+          docker compose -f compose.dockge.yaml config --quiet
       - name: Build the application image
         run: docker build -t playshelf:check .
       - name: Run isolated application tests

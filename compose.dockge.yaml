@@ -1,0 +1,58 @@
+# PlayShelf 0.3.0 · Dockge 全新部署 · Linux x86-64 · 无需 .env
+# 在 Dockge 新建 playshelf 项目，粘贴全文。保留 & 和 * 引用，只改引号内的值。
+x-settings:
+  nas-ip: &nas-ip "192.168.1.10"       # 必改，填 PS5 能访问的 NAS 局域网 IPv4
+  web-port: &web-port "7080"           # 可选，浏览器访问端口
+  engine-port: &engine-port "19113"    # 可选，PS5 从 NAS 读取安装包的端口
+  downloads: &downloads "./data/downloads"  # 可选，空间足够的专用目录，支持宿主机绝对路径
+
+# 部署后在 store 容器终端执行 cat /state/admin-token 获取本机密钥。
+# 浏览器打开 http://你的NAS地址:7080 ，网盘授权和 PS5 配对在网页中完成。
+# 仅限可信局域网。请勿转发自己的配置、密钥或 data 目录。
+services:
+  store:
+    image: docker.io/gengqq002/playshelf:0.3.0
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 20s
+    # 两个私有目录仅供本项目使用。启动时只设置目录本身的权限，不修改下载目录。
+    command: ["/bin/sh", "-ec", "chmod 0700 /state /bdpan-config && exec python3 /app/run.py"]
+    ports:
+      - host_ip: *nas-ip
+        published: *web-port
+        target: 7080
+      - host_ip: *nas-ip
+        published: *engine-port
+        target: 19113
+    environment:
+      TZ: Asia/Shanghai
+      STORE_DATA_DIR: /state
+      STORE_DOWNLOAD_ROOT: /downloads
+      STORE_PORT: "7080"
+      STORE_ENGINE_URL: http://127.0.0.1:19113
+      BDPAN_CONFIG_DIR: /bdpan-config
+      FNOS_CONFIG_DIR: /state/fnos-auth
+      PS5UPLOAD_ENGINE_PORT: "19113"
+      PS5UPLOAD_DATA_DIR: /state/ps5upload
+      PS5UPLOAD_STAGING_DIR: /downloads/.engine-staging
+      PS5UPLOAD_PKG_HOST_IP: *nas-ip
+      PS5UPLOAD_PKG_HOST_PORT: *engine-port
+      PS5UPLOAD_DOCKER: "1"
+      PS5UPLOAD_PARENT_WATCH: "0"
+    volumes:
+      - ./data/state:/state
+      - ./data/bdpan:/bdpan-config
+      - type: bind
+        source: *downloads
+        target: /downloads
+        bind:
+          create_host_path: true
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7080/api/health', timeout=4).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

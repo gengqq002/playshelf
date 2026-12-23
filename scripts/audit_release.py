@@ -27,7 +27,8 @@ import zipfile
 
 ROOT_SOURCE = {
     ".dockerignore", ".env.example", ".gitattributes", ".gitignore", "Dockerfile",
-    "compose.yaml", "compose.release.yaml", "README.md", "THIRD_PARTY_NOTICES.md", "LICENSE", "SECURITY.md",
+    "compose.yaml", "compose.release.yaml", "compose.dockge.yaml",
+    "README.md", "THIRD_PARTY_NOTICES.md", "LICENSE", "SECURITY.md",
     "archive_jobs.py", "archive_support.py", "cache_manager.py", "catalog_view.py",
     "cloud_accounts.py", "cloud_authorization.py", "cloud_control.py", "cloud_library.py", "cloud_settings.py",
     "console_manager.py", "console_connection.py", "fnos_download.py", "fnos_store.py", "resource_search.py",

@@ -10,6 +10,19 @@
 
 [Docker Hub 镜像](https://hub.docker.com/r/gengqq002/playshelf) · [v0.3.0 部署包](https://github.com/gengqq002/playshelf/releases/tag/v0.3.0) · [Docker 与 Dockge 安装指南](docs/DEPLOYMENT.md) · [使用说明](docs/USAGE.md)
 
+## Dockge 快速安装
+
+**[复制 Dockge 配置](https://github.com/gengqq002/playshelf/blob/main/compose.dockge.yaml)** · [查看纯文本](https://raw.githubusercontent.com/gengqq002/playshelf/main/compose.dockge.yaml)
+
+适用于全新的 Linux x86-64 NAS 项目，使用常规 rootful Docker 和 Compose v2。镜像固定为 `0.3.0`，无需 `.env` 或预建目录。
+
+1. 在 Dockge 新建 `playshelf`，将上面的配置全文粘贴到 Compose 编辑器。
+2. **只需改 `nas-ip`**。将示例 `192.168.1.10` 换成 PS5 能访问的 NAS 局域网 IPv4，保留 `&nas-ip`。如果系统盘空间小，先把 `downloads` 改为大容量磁盘上的专用目录。点击部署。
+3. 打开 Dockge 中 `store` 的容器终端，执行 `cat /state/admin-token`。在浏览器访问 `http://<NAS地址>:7080`，输入本次安装独立生成的密钥。
+4. 在“网盘管理”授权自己的账号。要安装到 PS5，先让主机运行兼容的 PS5Upload Helper，再到“主机游戏 → 连接 PS5”检测并配对。
+
+端口冲突、共享目录和备份见[部署指南第 8 节](docs/DEPLOYMENT.md#8-使用-dockge)。仅在可信局域网使用。给他人安装时，请分享上面的公开链接，保留自己的密钥和数据目录。
+
 ## 功能
 
 - **资源库**：新站首次全量扫描，之后每日增量检测，可选每 7／14／30 天全量复查。搜索与同步可收录百度、夸克、115、HTTP(S) 直链、磁力链接与种子，支持 SVG 二维码。封面缓存在 NAS，同款游戏聚合显示，PKG／FPKG 单独标记。
@@ -24,7 +37,7 @@
 
 Linux NAS 在同一次任务执行中，可复用未变化文件的校验结果，包括解压时同步计算的 MD5／SHA-256，以及同组分卷已完成的完整归档 CRC 检查，减少逐包处理时重复读盘。重启、重试或文件变化后重新校验；主机安装核验均保留，详见 [校验说明](docs/USAGE.md#密码与文件校验)。
 
-## 部署
+## 命令行部署
 
 适用 Linux `amd64`（x86-64）NAS、Docker Engine 和 Compose v2。镜像内置 Web 商店、SQLite、下载工具、解压工具及 PS5Upload Engine。PS5 端需运行兼容的 PS5Upload Helper。NAS 可联网，PS5 只需局域网互通。
 

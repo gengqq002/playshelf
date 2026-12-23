@@ -29,7 +29,7 @@ def tar_bytes(entries):
 class ReleasePatternTests(unittest.TestCase):
     def test_source_allowlist_excludes_private_outputs_and_unknown_root_python(self):
         for path in ("server.py", "package_integrity.py", ".env.example", "docs/FNOS.md", "scripts/audit_release.py",
-                     "scripts/playshelf_verify_fih.rs", "scripts/ps5upload-fused-verify.patch",
+                     "scripts/playshelf_verify_fih.rs", "scripts/ps5upload-fused-verify.patch", "compose.dockge.yaml",
                      "tests/test_release_audit.py", ".github/workflows/check.yml", "web/app.js"):
             self.assertTrue(audit.allowed_source(path), path)
         for path in ("state/store.sqlite3", "test-results/report.json", ".env", "credentials.py",

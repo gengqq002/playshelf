@@ -1,5 +1,7 @@
 # Docker 与 Dockge 部署
 
+**用 Dockge 新装**时，读完前置条件即可跳到[第 8 节](#8-使用-dockge)。第 2、3 节介绍需要 `.env` 的命令行方式，两种方式任选一种。
+
 ## 1. 前置条件
 
 - Linux `amd64` NAS、Docker Engine 和 Docker Compose v2；Dockge 可选。ARM64 尚未适配。
@@ -146,9 +148,27 @@ docker compose exec store bash /tmp/baidu-drive/scripts/login.sh
 
 ## 8. 使用 Dockge
 
-1. 在 Dockge 配置的 stacks 根目录下按第 2、3 节准备项目。若根目录为 `/opt/stacks`，则 `/opt/stacks/playshelf/` 下应直接看到 `compose.yaml`、`.env`、`data/state/`、`data/bdpan/` 和 `data/downloads/`。自定义存储时，以 `.env` 里的路径为准。
-2. 在 Dockge 重新扫描 stacks，打开 `playshelf`，确认 NAS 地址与镜像版本，启动 `store`。同一项目只需启动一次。
-3. 在 Dockge 的 `store` 容器终端运行 `cat /state/admin-token`，或在 NAS 项目目录执行第 4 节的命令。接着按第 4 至 6 节登录、配对与授权。
+### 新建项目
+
+1. 在 Dockge 新建项目 `playshelf`，清空示例内容，将 [compose.dockge.yaml](https://github.com/gengqq002/playshelf/blob/main/compose.dockge.yaml) 全文粘贴到 Compose 编辑器。[纯文本链接](https://raw.githubusercontent.com/gengqq002/playshelf/main/compose.dockge.yaml)
+2. 按下表修改文件开头 `x-settings` 中的值，保留 `&` 和 `*` 引用。无需另填环境变量。确认下载磁盘能同时容纳分卷和解压后的安装包，再点击“部署”。
+3. 等 `store` 运行后，在该容器的终端执行 `cat /state/admin-token`。浏览器访问 `http://<NAS地址>:<web-port>`，输入密钥。按第 5、6 节配对 PS5、授权自己的百度网盘。只下载到 NAS 可跳过主机配对。
+4. 在“资源站”检查预置站点及自动同步设置，按需停用。使用飞牛下载另见[共享目录与授权说明](FNOS.md)。
+
+| 参数 | 是否必改 | 填写说明 |
+|---|---|---|
+| `nas-ip` | **必改** | 把 `192.168.1.10` 换成 NAS 自己的局域网 IPv4。两个端口及 PS5 取包地址会同步使用这个值。 |
+| `web-port` | 可选 | 浏览器端口，默认 `7080`。修改后用新端口打开网页。 |
+| `engine-port` | 可选 | PS5 取包端口，默认 `19113`。与网页端口不同，保留容器内的端口原值。 |
+| `downloads` | 可选 | 默认 `./data/downloads`，相对于 Dockge 的项目目录。可改为宿主机上的专用绝对路径，例如 `/mnt/storage/playshelf/downloads`。 |
+
+默认配置会自动创建本地目录。首次使用 SMB／NFS 时先按第 7 节挂载，确认可写，并将 `create_host_path` 改为 `false`，防止路径不存在时自动创建本地目录。只对可信局域网开放这两个端口。
+
+项目下的 `./data/state` 保存数据库、密钥、主机身份与飞牛授权，`./data/bdpan` 保存百度 CLI 授权。启动时容器会将这两个专用目录的权限设为 `0700`，请保留默认路径，不要映射到已有公共目录。升级前备份项目配置与数据，保留原挂载路径。分享安装方法时只发公开模板。
+
+### 接管已有项目
+
+如果已按第 2、3 节准备好 `compose.yaml`、`.env` 和目录，在 Dockge 重新扫描 stacks，打开原项目并启动 `store`。保留原配置和数据，避免启动第二个实例共用同一数据库。
 
 ## 9. 升级、备份与恢复
 
